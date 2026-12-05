@@ -18,7 +18,6 @@ pkg_check_modules(NSPR REQUIRED nspr)  # <--- NUEVA LÍNEA
 
 add_executable(muonic
     src/main.cpp
-    src/window.cpp
 )
 
 target_compile_definitions(muonic PRIVATE
