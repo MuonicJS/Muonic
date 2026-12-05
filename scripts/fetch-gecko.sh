@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-REPO="The-Blob-Studios/muonic-gecko"
+REPO="MuonicJS/muonic-gecko"
 DEST_DIR="vendor/gecko"
 
 if [ -d "$DEST_DIR/bin" ]; then
@@ -12,7 +12,7 @@ fi
 echo "Fetching latest Gecko runtime release from $REPO..."
 mkdir -p "$DEST_DIR"
 
-DOWNLOAD_URL=$(curl -s "https://api.github.com/repos/The-Blob-Studios/muonic-gecko/releases/latest" \
+DOWNLOAD_URL=$(curl -s "https://api.github.com/repos/MuonicJS/muonic-gecko/releases/latest" \
   | grep "browser_download_url.*muonic-gecko-linux-x64.tar.gz" \
   | cut -d '"' -f 4)
 
