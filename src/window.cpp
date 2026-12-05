@@ -6,7 +6,7 @@
 #include "nsIURI.h"
 #include "nsNetUtil.h"
 #include "nsIPrincipal.h"
-#include "mozilla/dom/LoadURIOptions.h"
+#include "nsIWidget.h"
 #include <gtk/gtk.h>
 #include <iostream>
 
@@ -53,13 +53,8 @@ void SetupGeckoInWindow(GtkWidget* window) {
             return;
         }
 
-        nsCOMPtr<nsIPrincipal> sysPrincipal = do_CreateInstance("@mozilla.org/systemprincipal;1");
-
-        // En Gecko 161, LoadURIOptions vive en el namespace mozilla::dom
-        mozilla::dom::LoadURIOptions options;
-        options.mTriggeringPrincipal = sysPrincipal;
-        
-        rv = webNav->LoadURI(uri, options);
+        // Usamos la firma clásica de 5 argumentos para evitar depender de LoadURIOptions
+        rv = webNav->LoadURI(uri, 0, nullptr, nullptr, nullptr);
         if (NS_SUCCEEDED(rv)) {
             std::cout << "Cargando URL en Gecko..." << std::endl;
         } else {
