@@ -32,6 +32,7 @@ target_compile_options(muonic PRIVATE
 target_include_directories(muonic PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${GECKO_INCLUDE_DIR}
+    ${GECKO_INCLUDE_DIR}/nspr   # <--- ESTA ES LA LÍNEA MÁGICA QUE FALTA
     ${GTK3_INCLUDE_DIRS}
 )
 
