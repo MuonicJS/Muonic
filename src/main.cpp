@@ -21,14 +21,13 @@ int main(int argc, char* argv[]) {
     char* lastSlash = strrchr(exePath, '/');
     if (lastSlash) *lastSlash = '\0';
 
-    // Construir la ruta a libxul.so (asumiendo que estamos en build/)
+    // Construir la ruta a libxul.so
     char libxulPath[PATH_MAX];
     snprintf(libxulPath, sizeof(libxulPath), "%s/../vendor/gecko/bin/libxul.so", exePath);
 
     // 1. Cargar libxul.so
     void* libxul = dlopen(libxulPath, RTLD_NOW | RTLD_GLOBAL);
     if (!libxul) {
-        // Intentar desde la raíz por si acaso
         snprintf(libxulPath, sizeof(libxulPath), "./vendor/gecko/bin/libxul.so");
         libxul = dlopen(libxulPath, RTLD_NOW | RTLD_GLOBAL);
         if (!libxul) {
@@ -53,18 +52,18 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // 3. Construir la ruta al directorio de la app (./app)
-    char appDirPath[PATH_MAX];
-    snprintf(appDirPath, sizeof(appDirPath), "%s/../app", exePath);
+    // 3. Construir la ruta al archivo application.ini (Corrección de Juan)
+    char appIniPath[PATH_MAX];
+    snprintf(appIniPath, sizeof(appIniPath), "%s/../app/application.ini", exePath);
     
-    // Verificar si existe, si no, usar la raíz
-    if (access(appDirPath, F_OK) == -1) {
-        snprintf(appDirPath, sizeof(appDirPath), "./app");
+    // Verificar si existe, si no, usar la ruta relativa desde la raíz
+    if (access(appIniPath, F_OK) == -1) {
+        snprintf(appIniPath, sizeof(appIniPath), "./app/application.ini");
     }
 
     // 4. Configurar BootstrapConfig
     BootstrapConfig config{};
-    config.appDataPath = appDirPath;
+    config.appDataPath = appIniPath;
 
     // 5. Arrancar Gecko
     bootstrap->NS_LogInit();
