@@ -33,20 +33,31 @@ void SetupGeckoInWindow(GtkWidget* window) {
         return;
     }
 
-    // En Gecko moderno, InitWindow está en nsIWebBrowser (2 argumentos)
-    nsresult rv = webBrowser->InitWindow((void*)window, nullptr);
+    // 1. Asignar la ventana nativa de GTK como padre
+    nsresult rv = baseWindow->SetParentNativeWindow((void*)window);
     if (NS_FAILED(rv)) {
-        std::cerr << "Error: Falló InitWindow de Gecko" << std::endl;
+        std::cerr << "Error: Falló SetParentNativeWindow" << std::endl;
         return;
     }
 
-    // Establecer posición y tamaño (reemplaza a los argumentos de InitWindow)
-    baseWindow->SetPosition(0, 0);
-    baseWindow->SetSize(1024, 768);
+    // 2. Crear la vista
+    rv = baseWindow->Create();
+    if (NS_FAILED(rv)) {
+        std::cerr << "Error: Falló Create" << std::endl;
+        return;
+    }
 
+    // 3. Establecer posición y tamaño (x, y, ancho, alto, repintar)
+    rv = baseWindow->SetPositionAndSize(0, 0, 1024, 768, true);
+    if (NS_FAILED(rv)) {
+        std::cerr << "Error: Falló SetPositionAndSize" << std::endl;
+        return;
+    }
+
+    // 4. Hacer visible
     rv = baseWindow->SetVisibility(true);
     if (NS_FAILED(rv)) {
-        std::cerr << "Error: Falló SetVisibility de Gecko" << std::endl;
+        std::cerr << "Error: Falló SetVisibility" << std::endl;
         return;
     }
 
