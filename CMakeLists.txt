@@ -14,7 +14,7 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK3 REQUIRED gtk+-3.0)
-pkg_check_modules(NSPR REQUIRED nspr)  # <--- NUEVA LÍNEA
+pkg_check_modules(NSPR REQUIRED nspr)
 
 add_executable(muonic
     src/main.cpp
@@ -38,7 +38,7 @@ target_include_directories(muonic PRIVATE
     ${GECKO_INCLUDE_DIR}
     ${GECKO_INCLUDE_DIR}/nspr
     ${GTK3_INCLUDE_DIRS}
-    ${NSPR_INCLUDE_DIRS}               # <--- NUEVA LÍNEA: Usa las cabeceras del sistema
+    ${NSPR_INCLUDE_DIRS}
 )
 
 target_link_directories(muonic PRIVATE
@@ -49,10 +49,10 @@ target_link_directories(muonic PRIVATE
 target_link_libraries(muonic PRIVATE
     ${GTK3_LIBRARIES}
     xul
-    mozglue
-    nspr4
-    plc4
-    plds4
+)
+
+target_link_options(muonic PRIVATE
+    "-Wl,-rpath-link,${GECKO_BIN_DIR}"
 )
 
 set_target_properties(muonic PROPERTIES
