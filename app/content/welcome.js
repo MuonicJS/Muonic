@@ -1,3 +1,16 @@
+function openExternalUrl(url) {
+  try {
+    const ioService = Components.classes["@mozilla.org/network/io-service;1"]
+                                .getService(Components.interfaces.nsIIOService);
+    const uri = ioService.newURI(url, null, null);
+    const extProtocol = Components.classes["@mozilla.org/uriloader/external-protocol-service;1"]
+                                  .getService(Components.interfaces.nsIExternalProtocolService);
+    extProtocol.loadURI(uri, null);
+  } catch (e) {
+    console.error("No se pudo abrir la URL externa:", e);
+  }
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   // 1. Detectar versión real de Gecko
   const rvMatch = navigator.userAgent.match(/rv:([0-9.]+)/);
@@ -16,4 +29,12 @@ window.addEventListener("DOMContentLoaded", () => {
   if (binPath) {
     document.getElementById("cli-bin").textContent = binPath;
   }
+
+  // 4. Interceptar enlaces externos (Repository, Gecko Runtime, etc.) para abrirlos en el navegador del OS
+  document.querySelectorAll('a[href^="https://"]').forEach(link => {
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      openExternalUrl(link.getAttribute("href"));
+    });
+  });
 });
