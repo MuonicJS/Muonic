@@ -1,7 +1,4 @@
-#include <gtk/gtk.h>
-#include <iostream>
-
-#include "nsXPCOM.h" // <--- ESTA LÍNEA DEBE IR PRIMERO
+#include "nsXPCOM.h"
 #include "nsIWebBrowser.h"
 #include "nsIBaseWindow.h"
 #include "nsIWebNavigation.h"
@@ -9,6 +6,9 @@
 #include "nsIURI.h"
 #include "nsNetUtil.h"
 #include "nsIPrincipal.h"
+#include "mozilla/dom/LoadURIOptions.h"
+#include <gtk/gtk.h>
+#include <iostream>
 
 void SetupGeckoInWindow(GtkWidget* window) {
     nsCOMPtr<nsIWebBrowser> webBrowser = do_CreateInstance("@mozilla.org/embedding/browser/nsWebBrowser;1");
@@ -23,6 +23,7 @@ void SetupGeckoInWindow(GtkWidget* window) {
         return;
     }
 
+    // En Gecko para GTK, pasamos el GtkWidget* directamente
     void* nativeWindow = (void*)window;
 
     nsresult rv = baseWindow->InitWindow(nativeWindow, nullptr, 0, 0, 1024, 768);
@@ -46,22 +47,18 @@ void SetupGeckoInWindow(GtkWidget* window) {
     nsCOMPtr<nsIWebNavigation> webNav = do_QueryInterface(webBrowser);
     if (webNav) {
         nsCOMPtr<nsIURI> uri;
-        
-        // Ajuste 3: Usar la sintaxis moderna de nsString ("_ns")
         rv = NS_NewURI(getter_AddRefs(uri), "https://example.com");
         if (NS_FAILED(rv)) {
             std::cerr << "Error: No se pudo crear el nsIURI" << std::endl;
             return;
         }
 
-        // Ajuste del SystemPrincipal sin nsContentUtils
         nsCOMPtr<nsIPrincipal> sysPrincipal = do_CreateInstance("@mozilla.org/systemprincipal;1");
-        
-        // Ajuste 1: Namespace correcto para LoadURIOptions
-        nsIWebNavigation::LoadURIOptions options;
+
+        // En Gecko 161, LoadURIOptions vive en el namespace mozilla::dom
+        mozilla::dom::LoadURIOptions options;
         options.mTriggeringPrincipal = sysPrincipal;
         
-        // Ajuste 2: Pasarlo por referencia, no por puntero
         rv = webNav->LoadURI(uri, options);
         if (NS_SUCCEEDED(rv)) {
             std::cout << "Cargando URL en Gecko..." << std::endl;
