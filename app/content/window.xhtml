@@ -5,11 +5,11 @@
         windowtype="muonic:main"
         width="1024"
         height="768"
-        onload="document.getElementById('webview').loadURI(Services.io.newURI('chrome://muonic/content/index.html'), { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });"
-        xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul">
+        style="margin: 0; padding: 0; background: #1c1815;"
+        xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml">
 
-  <browser id="webview"
-           type="content"
-           primary="true"
-           flex="1" />
+  <html:iframe id="webview"
+               src="chrome://muonic/content/index.html"
+               style="border: none; width: 100%; height: 100%;" />
 </window>
