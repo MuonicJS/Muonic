@@ -35,6 +35,10 @@ target_link_libraries(muonic PRIVATE
     ${CMAKE_DL_LIBS} 
 )
 
+target_link_options(muonic PRIVATE
+    "-Wl,--disable-new-dtags"
+)
+
 set_target_properties(muonic PROPERTIES
     BUILD_RPATH "${GECKO_BIN_DIR}"
     INSTALL_RPATH "$ORIGIN/../vendor/gecko/bin"
