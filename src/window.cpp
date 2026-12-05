@@ -1,13 +1,13 @@
 #include <gtk/gtk.h>
 #include <iostream>
 
+#include "nsXPCOM.h" // <--- ESTA LÍNEA DEBE IR PRIMERO
 #include "nsIWebBrowser.h"
 #include "nsIBaseWindow.h"
 #include "nsIWebNavigation.h"
 #include "nsComponentManagerUtils.h"
 #include "nsIURI.h"
 #include "nsNetUtil.h"
-#include "nsString.h"
 #include "nsIPrincipal.h"
 
 void SetupGeckoInWindow(GtkWidget* window) {
