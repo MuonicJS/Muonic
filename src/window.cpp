@@ -48,7 +48,7 @@ void SetupGeckoInWindow(GtkWidget* window) {
         nsCOMPtr<nsIURI> uri;
         
         // Ajuste 3: Usar la sintaxis moderna de nsString ("_ns")
-        rv = NS_NewURI(getter_AddRefs(uri), "https://example.com"_ns);
+        rv = NS_NewURI(getter_AddRefs(uri), "https://example.com");
         if (NS_FAILED(rv)) {
             std::cerr << "Error: No se pudo crear el nsIURI" << std::endl;
             return;
