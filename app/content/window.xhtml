@@ -5,11 +5,11 @@
         windowtype="muonic:main"
         width="1024"
         height="768"
+        onload="document.getElementById('webview').loadURI(Services.io.newURI('chrome://muonic/content/index.html'), { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() });"
         xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul">
 
   <browser id="webview"
            type="content"
            primary="true"
-           flex="1"
-           src="https://example.com" />
+           flex="1" />
 </window>
