@@ -9,7 +9,23 @@
         xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         xmlns:html="http://www.w3.org/1999/xhtml">
 
+  <script type="application/javascript">
+  <![CDATA[
+    window.addEventListener("load", function() {
+      // Usar Components en lugar de Services para máxima compatibilidad
+      const env = Components.classes["@mozilla.org/process/environment;1"]
+                            .getService(Components.interfaces.nsIEnvironment);
+      let url = env.get("MUONIC_ENTRY_URL");
+      if (!url) {
+        url = "chrome://muonic/content/welcome.html";
+      }
+      document.getElementById("webview").setAttribute("src", url);
+    });
+  ]]>
+  </script>
+
   <html:iframe id="webview"
-               src="chrome://muonic/content/index.html"
-               style="border: none; width: 100%; height: 100%;" />
+               type="content"
+               src="about:blank"
+               style="border: none; width: 100%; height: 100%; flex: 1;" />
 </window>
