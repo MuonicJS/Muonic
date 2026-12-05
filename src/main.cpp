@@ -1,48 +1,92 @@
-#include <gtk/gtk.h>
 #include "nsXPCOM.h"
-#include "nsIWebBrowser.h"
+#include "nsXULAppAPI.h"
+#include "nsIAppShellService.h"
+#include "nsIAppWindow.h"
 #include "nsIBaseWindow.h"
-#include "nsIWebNavigation.h"
+#include "nsIWebBrowserChrome.h"
+#include "nsIAppShell.h"
 #include "nsComponentManagerUtils.h"
+#include "nsServiceManagerUtils.h"
+#include "nsIFile.h"
+#include "nsIURI.h"
+#include "nsNetUtil.h"
+#include "nsString.h"
 #include <iostream>
 
-void SetupGeckoInWindow(GtkWidget* window);
-
 int main(int argc, char *argv[]) {
-    gtk_init(&argc, &argv);
+    nsresult rv;
 
-    // ⚠️ ROUTE WARNING ⚠️
-    // This route assumes that you execute the binary from the root of the project.
-    // If you run from inside build (cd build && ./muonic), use: "../vendor/gecko/bin/libxul.so"
-    const char* libxul_path = "./vendor/gecko/bin/libxul.so";
-    
-    FILE* testFile = fopen(libxul_path, "r");
-    if (!testFile) {
-        std::cerr << "Error: No se encuentra libxul.so en la ruta: " << libxul_path << std::endl;
-        return 1;
-    }
-    fclose(testFile);
-
-    nsresult rv = NS_InitXPCOM(nullptr, nullptr, nullptr);
+    // 1. Apuntar al directorio donde está libxul.so (TU RUTA LOCAL)
+    // Asegúrate de ejecutar ./build/muonic desde la raíz del proyecto.
+    nsCOMPtr<nsIFile> libxulDir;
+    rv = NS_NewNativeLocalFile(nsCString("./vendor/gecko/bin"), getter_AddRefs(libxulDir));
     if (NS_FAILED(rv)) {
-        std::cerr << "Error: No se pudo inicializar XPCOM." << std::endl;
+        std::cerr << "Error: Ruta de libxul inválida." << std::endl;
         return 1;
     }
 
-    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(window), "MuonicJS - Hola Mundo");
-    gtk_window_set_default_size(GTK_WINDOW(window), 1024, 768);
-    g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+    // 2. Inicializar el entorno completo de Gecko
+    rv = XRE_InitEmbedding2(libxulDir, libxulDir, nullptr);
+    if (NS_FAILED(rv)) {
+        std::cerr << "Error: Falló XRE_InitEmbedding2 (rv = 0x"
+                  << std::hex << static_cast<uint32_t>(rv) << ")" << std::endl;
+        return 1;
+    }
 
-    gtk_widget_realize(window);
+    // Las variables deben morir ANTES de TermEmbedding
+    {
+        nsCOMPtr<nsIAppShellService> appShellService =
+            do_GetService("@mozilla.org/appshell/appShellService;1", &rv);
+        if (NS_FAILED(rv) || !appShellService) {
+            std::cerr << "Error: No se pudo obtener nsIAppShellService." << std::endl;
+            XRE_TermEmbedding();
+            return 1;
+        }
 
-    SetupGeckoInWindow(window);
+        // 3. Crear la URI
+        nsCOMPtr<nsIURI> uri;
+        rv = NS_NewURI(getter_AddRefs(uri), "https://example.com");
+        if (NS_FAILED(rv)) {
+            std::cerr << "Error: No se pudo crear nsIURI." << std::endl;
+            XRE_TermEmbedding();
+            return 1;
+        }
 
-    gtk_widget_show_all(window);
-    gtk_main();
+        // 4. Crear la ventana de nivel superior con la URL ya asignada
+        nsCOMPtr<nsIAppWindow> appWindow;
+        rv = appShellService->CreateTopLevelWindow(
+            nullptr,
+            uri,
+            nsIWebBrowserChrome::CHROME_ALL,
+            1024,
+            768,
+            getter_AddRefs(appWindow)
+        );
+        if (NS_FAILED(rv) || !appWindow) {
+            std::cerr << "Error: Falló CreateTopLevelWindow." << std::endl;
+            XRE_TermEmbedding();
+            return 1;
+        }
+
+        // 5. Hacer visible la ventana GTK
+        nsCOMPtr<nsIBaseWindow> baseWindow = do_QueryInterface(appWindow);
+        if (baseWindow) {
+            baseWindow->SetVisibility(true);
+        }
+
+        std::cout << "Ventana abierta. Cargando https://example.com..." << std::endl;
+
+        // 6. Obtener nsIAppShell directamente como servicio y ejecutar el loop
+        nsCOMPtr<nsIAppShell> appShell =
+            do_GetService("@mozilla.org/widget/appshell/gtk;1", &rv);
+        if (NS_SUCCEEDED(rv) && appShell) {
+            appShell->Run();
+        } else {
+            std::cerr << "Error: No se pudo iniciar nsIAppShell." << std::endl;
+        }
+    } // Los nsCOMPtr se destruyen aquí
 
     std::cout << "Cerrando MuonicJS..." << std::endl;
-    NS_ShutdownXPCOM(nullptr);
-
+    XRE_TermEmbedding();
     return 0;
 }
