@@ -14,6 +14,7 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK3 REQUIRED gtk+-3.0)
+pkg_check_modules(NSPR REQUIRED nspr)  # <--- NUEVA LÍNEA
 
 add_executable(muonic
     src/main.cpp
@@ -32,8 +33,9 @@ target_compile_options(muonic PRIVATE
 target_include_directories(muonic PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${GECKO_INCLUDE_DIR}
-    ${GECKO_INCLUDE_DIR}/nspr   # <--- ESTA ES LA LÍNEA MÁGICA QUE FALTA
+    ${GECKO_INCLUDE_DIR}/nspr
     ${GTK3_INCLUDE_DIRS}
+    ${NSPR_INCLUDE_DIRS}               # <--- NUEVA LÍNEA: Usa las cabeceras del sistema
 )
 
 target_link_directories(muonic PRIVATE
