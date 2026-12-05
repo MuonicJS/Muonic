@@ -23,7 +23,10 @@ add_executable(muonic
 
 target_compile_definitions(muonic PRIVATE
     MOZILLA_CLIENT
-    XPCOM_GLUE_USE_STRING
+    MOZILLA_INTERNAL_API
+    HAVE_64BIT_BUILD
+    XP_UNIX
+    MOZ_WIDGET_GTK
 )
 
 target_compile_options(muonic PRIVATE
