@@ -19,14 +19,20 @@ int main(int argc, char* argv[]) {
     char* lastSlash = strrchr(exePath, '/');
     if (lastSlash) *lastSlash = '\0';
 
-    // 1. Construir rutas al binario de Gecko y a application.ini
+    // 1. Construir rutas al directorio, al binario de Gecko y a application.ini
+    char geckoDir[PATH_MAX];
     char geckoBin[PATH_MAX];
     char appIni[PATH_MAX];
-    snprintf(geckoBin, sizeof(geckoBin), "%s/../vendor/gecko/bin/firefox", exePath);
+
+    // Intentar con rutas relativas al ejecutable (build/../)
+    snprintf(geckoDir, sizeof(geckoDir), "%s/../vendor/gecko/bin", exePath);
+    snprintf(geckoBin, sizeof(geckoBin), "%s/firefox", geckoDir);
     snprintf(appIni, sizeof(appIni), "%s/../app/application.ini", exePath);
 
+    // Fallback por si se ejecuta desde la raíz del proyecto
     if (access(geckoBin, X_OK) == -1) {
-        snprintf(geckoBin, sizeof(geckoBin), "./vendor/gecko/bin/firefox");
+        snprintf(geckoDir, sizeof(geckoDir), "./vendor/gecko/bin");
+        snprintf(geckoBin, sizeof(geckoBin), "%s/firefox", geckoDir);
         snprintf(appIni, sizeof(appIni), "./app/application.ini");
     }
 
@@ -44,9 +50,10 @@ int main(int argc, char* argv[]) {
     // 3. Lanzar el subproceso
     pid_t pid = fork();
     if (pid == 0) {
-        // Correcciones de Juan:
-        // - argv[0] es la ruta completa al binario (para que encuentre omni.ja)
-        // - -profile apunta a /tmp para no tocar el Firefox del sistema
+        // 🌟 SOLUCIÓN DE JUAN: Configurar LD_LIBRARY_PATH SOLO para el hijo
+        setenv("LD_LIBRARY_PATH", geckoDir, 1);
+
+        // Lanzar Gecko
         execl(geckoBin, geckoBin, "-app", appIni, "-profile", "/tmp/muonic-profile", "-no-remote", (char*)NULL);
         
         perror("execl");
