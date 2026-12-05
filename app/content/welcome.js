@@ -2,10 +2,14 @@ function openExternalUrl(url) {
   try {
     const ioService = Components.classes["@mozilla.org/network/io-service;1"]
                                 .getService(Components.interfaces.nsIIOService);
-    const uri = ioService.newURI(url, null, null);
+    const ssm = Components.classes["@mozilla.org/scriptsecuritymanager;1"]
+                          .getService(Components.interfaces.nsIScriptSecurityManager);
     const extProtocol = Components.classes["@mozilla.org/uriloader/external-protocol-service;1"]
                                   .getService(Components.interfaces.nsIExternalProtocolService);
-    extProtocol.loadURI(uri, null);
+
+    const uri = ioService.newURI(url, null, null);
+    const principal = ssm.getSystemPrincipal();
+    extProtocol.loadURI(uri, principal);
   } catch (e) {
     console.error("No se pudo abrir la URL externa:", e);
   }
