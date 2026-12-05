@@ -6,37 +6,70 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// Símbolos que libxul.so espera del ejecutable anfitrión (mozglue)
+extern "C" {
+__attribute__((used, visibility("default"))) void* moz_xmalloc(size_t size) {
+    void* p = malloc(size ? size : 1);
+    if (!p) abort();
+    return p;
+}
+__attribute__((used, visibility("default"))) void* moz_xcalloc(size_t nmemb, size_t size) {
+    void* p = calloc(nmemb ? nmemb : 1, size ? size : 1);
+    if (!p) abort();
+    return p;
+}
+__attribute__((used, visibility("default"))) void* moz_xrealloc(void* ptr, size_t size) {
+    void* p = realloc(ptr, size ? size : 1);
+    if (!p) abort();
+    return p;
+}
+__attribute__((used, visibility("default"))) void moz_xfree(void* ptr) {
+    free(ptr);
+}
+__attribute__((used, visibility("default"))) char* moz_xstrdup(const char* str) {
+    char* p = strdup(str);
+    if (!p) abort();
+    return p;
+}
+__attribute__((used, visibility("default"))) char* moz_xstrndup(const char* str, size_t n) {
+    char* p = strndup(str, n);
+    if (!p) abort();
+    return p;
+}
+}
+
 using namespace mozilla;
 
-// Carga las librerías en el orden exacto de dependentlibs.list (como hace Firefox)
 static void* LoadGeckoLibs(const char* geckoBinDir) {
-    char listPath[PATH_MAX];
-    snprintf(listPath, sizeof(listPath), "%s/dependentlibs.list", geckoBinDir);
+    // Precargar las librerías base presentes en vendor/gecko/bin antes de libxul.so
+    const char* baseLibs[] = {
+        "libnspr4.so",
+        "libplc4.so",
+        "libplds4.so",
+        "libnssutil3.so",
+        "libnss3.so",
+        "libsmime3.so",
+        "libssl3.so",
+        "libmozsqlite3.so",
+        "liblgpllibs.so",
+        "libmozgtk.so",
+        "libmozwayland.so",
+        "libmozsandbox.so",
+        nullptr
+    };
 
-    FILE* fp = fopen(listPath, "r");
-    if (!fp) {
-        fprintf(stderr, "Aviso: No se pudo abrir %s. Cargando libxul directamente.\n", listPath);
-    } else {
-        char line[256];
-        while (fgets(line, sizeof(line), fp)) {
-            // Quitar salto de línea (\r o \n)
-            line[strcspn(line, "\r\n")] = '\0';
-            if (line[0] == '\0') continue;
-
-            char libPath[PATH_MAX];
-            snprintf(libPath, sizeof(libPath), "%s/%s", geckoBinDir, line);
-
+    for (int i = 0; baseLibs[i] != nullptr; ++i) {
+        char libPath[PATH_MAX];
+        snprintf(libPath, sizeof(libPath), "%s/%s", geckoBinDir, baseLibs[i]);
+        if (access(libPath, F_OK) == 0) {
             void* handle = dlopen(libPath, RTLD_NOW | RTLD_GLOBAL);
             if (!handle) {
                 fprintf(stderr, "Error cargando %s: %s\n", libPath, dlerror());
-                fclose(fp);
                 return nullptr;
             }
         }
-        fclose(fp);
     }
 
-    // Finalmente, cargar libxul.so
     char libxulPath[PATH_MAX];
     snprintf(libxulPath, sizeof(libxulPath), "%s/libxul.so", geckoBinDir);
     
@@ -61,20 +94,17 @@ int main(int argc, char* argv[]) {
     char* lastSlash = strrchr(exePath, '/');
     if (lastSlash) *lastSlash = '\0';
 
-    // 1. Resolver carpeta vendor/gecko/bin
     char geckoBinDir[PATH_MAX];
     snprintf(geckoBinDir, sizeof(geckoBinDir), "%s/../vendor/gecko/bin", exePath);
     if (access(geckoBinDir, F_OK) == -1) {
         snprintf(geckoBinDir, sizeof(geckoBinDir), "./vendor/gecko/bin");
     }
 
-    // 2. Precargar dependentlibs.list + libxul.so en orden
     void* libxul = LoadGeckoLibs(geckoBinDir);
     if (!libxul) {
         return 1;
     }
 
-    // 3. Obtener XRE_GetBootstrap
     auto getBootstrap = reinterpret_cast<mozilla::GetBootstrapType>(dlsym(libxul, "XRE_GetBootstrap"));
     if (!getBootstrap) {
         fprintf(stderr, "Error: No se encontró XRE_GetBootstrap: %s\n", dlerror());
@@ -88,7 +118,6 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // 4. Ruta al archivo application.ini
     char appIniPath[PATH_MAX];
     snprintf(appIniPath, sizeof(appIniPath), "%s/../app/application.ini", exePath);
     if (access(appIniPath, F_OK) == -1) {
@@ -98,7 +127,6 @@ int main(int argc, char* argv[]) {
     BootstrapConfig config{};
     config.appDataPath = appIniPath;
 
-    // 5. Arrancar Gecko
     bootstrap->NS_LogInit();
 
     int exitCode;
