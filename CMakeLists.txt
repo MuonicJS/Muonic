@@ -42,4 +42,5 @@ target_link_options(muonic PRIVATE
 set_target_properties(muonic PROPERTIES
     BUILD_RPATH "${GECKO_BIN_DIR}"
     INSTALL_RPATH "$ORIGIN/../vendor/gecko/bin"
+    ENABLE_EXPORTS ON   # <--- ESTA ES LA LÍNEA NUEVA
 )
