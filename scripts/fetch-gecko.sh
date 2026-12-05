@@ -12,7 +12,7 @@ fi
 echo "Fetching latest Gecko runtime release from $REPO..."
 mkdir -p "$DEST_DIR"
 
-DOWNLOAD_URL=$(curl -s "https://github.com" \
+DOWNLOAD_URL=$(curl -s "https://api.github.com/repos/The-Blob-Studios/muonic-gecko/releases/latest" \
   | grep "browser_download_url.*muonic-gecko-linux-x64.tar.gz" \
   | cut -d '"' -f 4)
 
