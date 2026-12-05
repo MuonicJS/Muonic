@@ -10,7 +10,6 @@
 
 namespace fs = std::filesystem;
 
-// Codificar espacios y caracteres especiales para que la URL no se rompa
 static std::string PathToFileUrl(const fs::path& p) {
     std::string raw = fs::weakly_canonical(p).string();
     std::string encoded = "file://";
@@ -32,19 +31,18 @@ int main(int argc, char* argv[]) {
     char* lastSlash = strrchr(exePath, '/');
     if (lastSlash) *lastSlash = '\0';
 
-    // 1. Determinar qué HTML cargar
     std::string entryUrl;
     if (argc > 1) {
         fs::path projectPath(argv[1]);
         if (!fs::exists(projectPath)) {
-            std::cerr << "Error: La ruta " << projectPath << " no existe." << std::endl;
+            std::cerr << "Error: The Path " << projectPath << " does not exist." << std::endl;
             return 1;
         }
 
         if (fs::is_directory(projectPath)) {
             fs::path indexPath = projectPath / "index.html";
             if (!fs::exists(indexPath)) {
-                std::cerr << "Error: No se encontró index.html en " << projectPath << std::endl;
+                std::cerr << "Error: index.html not found in " << projectPath << std::endl;
                 return 1;
             }
             entryUrl = PathToFileUrl(indexPath);
@@ -52,16 +50,15 @@ int main(int argc, char* argv[]) {
             entryUrl = PathToFileUrl(projectPath);
         }
     } else {
-        // Sin argumentos: usar la ruta chrome interna de la plantilla
+        
         entryUrl = "chrome://muonic/content/welcome.html";
     }
 
-    // 2. Pasar la URL y la ruta del ejecutable al proceso de Gecko
     setenv("MUONIC_ENTRY_URL", entryUrl.c_str(), 1);
     std::string fullBinPath = std::string(exePath) + "/muonic";
     setenv("MUONIC_BIN_PATH", fullBinPath.c_str(), 1);
 
-    // 3. Rutas de Gecko
+    
     char geckoDir[PATH_MAX];
     char geckoBin[PATH_MAX];
     char appIni[PATH_MAX];
@@ -77,8 +74,8 @@ int main(int argc, char* argv[]) {
 
     mkdir("/tmp/muonic-profile", 0700);
 
-    std::cout << "[MuonicJS] Main Process iniciado." << std::endl;
-    std::cout << "[MuonicJS] Cargando: " << entryUrl << std::endl;
+    std::cout << "[MuonicJS] Main Process started." << std::endl;
+    std::cout << "[MuonicJS] Loading: " << entryUrl << std::endl;
 
     pid_t pid = fork();
     if (pid == 0) {
