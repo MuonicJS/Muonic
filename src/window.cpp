@@ -33,19 +33,17 @@ void SetupGeckoInWindow(GtkWidget* window) {
         return;
     }
 
-    // En Gecko 161, InitWindow y Create se fusionaron en nsWebBrowser.
-    // Para GTK, necesitamos crear un nsIWidget a partir de la ventana nativa.
-    // Esta parte es la que requiere más ajustes; por ahora, usamos la ventana directamente.
-    // (Nota: Puede que necesites ajustar esto si la ventana no se muestra correctamente).
-    nsresult rv = baseWindow->InitWindow((void*)window, nullptr, 0, 0, 1024, 768);
+    // En Gecko moderno, InitWindow está en nsIWebBrowser (2 argumentos)
+    nsresult rv = webBrowser->InitWindow((void*)window, nullptr);
     if (NS_FAILED(rv)) {
         std::cerr << "Error: Falló InitWindow de Gecko" << std::endl;
         return;
     }
 
-    // En Gecko 161, Create() ya no existe como método separado.
-    // La creación se hace dentro de InitWindow o mediante nsWebBrowser::Create.
-    // Por ahora, asumimos que InitWindow es suficiente.
+    // Establecer posición y tamaño (reemplaza a los argumentos de InitWindow)
+    baseWindow->SetPosition(0, 0);
+    baseWindow->SetSize(1024, 768);
+
     rv = baseWindow->SetVisibility(true);
     if (NS_FAILED(rv)) {
         std::cerr << "Error: Falló SetVisibility de Gecko" << std::endl;
