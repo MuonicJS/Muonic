@@ -19,6 +19,25 @@
       try {
         const env = Components.classes["@mozilla.org/process/environment;1"]
                               .getService(Components.interfaces.nsIEnvironment);
+
+        // Aplicar configuración de ventana (desde muonic.json o valores por defecto)
+        const title = env.get("MUONIC_WIN_TITLE");
+        const width = parseInt(env.get("MUONIC_WIN_WIDTH"), 10);
+        const height = parseInt(env.get("MUONIC_WIN_HEIGHT"), 10);
+        const frameMode = env.get("MUONIC_WIN_FRAME");
+
+        if (title) {
+          document.title = title;
+          document.documentElement.setAttribute("title", title);
+        }
+        if (width > 0 && height > 0) {
+          window.resizeTo(width, height);
+        }
+        if (frameMode === "0") {
+          document.documentElement.setAttribute("hidechrome", "true");
+        }
+
+        // Cargar URL de entrada o pantalla de bienvenida
         let url = env.get("MUONIC_ENTRY_URL");
         const binPath = env.get("MUONIC_BIN_PATH");
         const frame = document.getElementById("webview");
@@ -30,7 +49,6 @@
           }
           frame.src = finalUrl;
         } else {
-          
           frame.setAttribute("type", "content");
           frame.src = url;
         }
@@ -41,3 +59,4 @@
   ]]>
   </script>
 </window>
+
