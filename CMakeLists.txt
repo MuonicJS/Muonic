@@ -12,7 +12,10 @@ if(NOT EXISTS "${GECKO_BIN_DIR}/libxul.so")
     message(FATAL_ERROR "Gecko runtime not found! Run ./scripts/fetch-gecko.sh first.")
 endif()
 
-add_executable(muonic src/main.cpp)
+add_executable(muonic
+    src/main.cpp
+    src/mozglue_stubs.cpp  # <--- AÑADIR ESTO
+)
 
 target_compile_definitions(muonic PRIVATE
     XPCOM_GLUE
