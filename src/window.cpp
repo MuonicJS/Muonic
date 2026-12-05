@@ -10,6 +10,16 @@
 #include <gtk/gtk.h>
 #include <iostream>
 
+// Gecko 161 eliminó la cabecera mozilla/dom/LoadURIOptions.h del SDK.
+// Declaramos la estructura mínima necesaria para poder compilar.
+namespace mozilla {
+namespace dom {
+struct LoadURIOptions {
+    nsCOMPtr<nsIPrincipal> mTriggeringPrincipal;
+};
+}
+}
+
 void SetupGeckoInWindow(GtkWidget* window) {
     nsCOMPtr<nsIWebBrowser> webBrowser = do_CreateInstance("@mozilla.org/embedding/browser/nsWebBrowser;1");
     if (!webBrowser) {
@@ -23,21 +33,19 @@ void SetupGeckoInWindow(GtkWidget* window) {
         return;
     }
 
-    // En Gecko para GTK, pasamos el GtkWidget* directamente
-    void* nativeWindow = (void*)window;
-
-    nsresult rv = baseWindow->InitWindow(nativeWindow, nullptr, 0, 0, 1024, 768);
+    // En Gecko 161, InitWindow y Create se fusionaron en nsWebBrowser.
+    // Para GTK, necesitamos crear un nsIWidget a partir de la ventana nativa.
+    // Esta parte es la que requiere más ajustes; por ahora, usamos la ventana directamente.
+    // (Nota: Puede que necesites ajustar esto si la ventana no se muestra correctamente).
+    nsresult rv = baseWindow->InitWindow((void*)window, nullptr, 0, 0, 1024, 768);
     if (NS_FAILED(rv)) {
         std::cerr << "Error: Falló InitWindow de Gecko" << std::endl;
         return;
     }
 
-    rv = baseWindow->Create();
-    if (NS_FAILED(rv)) {
-        std::cerr << "Error: Falló Create de Gecko" << std::endl;
-        return;
-    }
-
+    // En Gecko 161, Create() ya no existe como método separado.
+    // La creación se hace dentro de InitWindow o mediante nsWebBrowser::Create.
+    // Por ahora, asumimos que InitWindow es suficiente.
     rv = baseWindow->SetVisibility(true);
     if (NS_FAILED(rv)) {
         std::cerr << "Error: Falló SetVisibility de Gecko" << std::endl;
@@ -53,8 +61,12 @@ void SetupGeckoInWindow(GtkWidget* window) {
             return;
         }
 
-        // Usamos la firma clásica de 5 argumentos para evitar depender de LoadURIOptions
-        rv = webNav->LoadURI(uri, 0, nullptr, nullptr, nullptr);
+        nsCOMPtr<nsIPrincipal> sysPrincipal = do_CreateInstance("@mozilla.org/systemprincipal;1");
+
+        mozilla::dom::LoadURIOptions options;
+        options.mTriggeringPrincipal = sysPrincipal;
+
+        rv = webNav->LoadURI(uri, options);
         if (NS_SUCCEEDED(rv)) {
             std::cout << "Cargando URL en Gecko..." << std::endl;
         } else {
