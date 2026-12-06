@@ -90,12 +90,17 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // 🔥 CORRECCIÓN: Guardar los strings en variables para que setenv no lea basura
+    std::string sWidth = std::to_string(cfg.width);
+    std::string sHeight = std::to_string(cfg.height);
+    std::string sFrame = cfg.frame ? "1" : "0";
+
     setenv("MUONIC_APP_DIR", appDir.c_str(), 1);
     setenv("MUONIC_ENTRY_FILE", entryFile.c_str(), 1);
     setenv("MUONIC_WIN_TITLE", cfg.name.c_str(), 1);
-    setenv("MUONIC_WIN_WIDTH", std::to_string(cfg.width).c_str(), 1);
-    setenv("MUONIC_WIN_HEIGHT", std::to_string(cfg.height).c_str(), 1);
-    setenv("MUONIC_WIN_FRAME", cfg.frame ? "1" : "0", 1);
+    setenv("MUONIC_WIN_WIDTH", sWidth.c_str(), 1);
+    setenv("MUONIC_WIN_HEIGHT", sHeight.c_str(), 1);
+    setenv("MUONIC_WIN_FRAME", sFrame.c_str(), 1);
 
     std::string fullBinPath = std::string(exePath) + "/muonic";
     setenv("MUONIC_BIN_PATH", fullBinPath.c_str(), 1);
