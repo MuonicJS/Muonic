@@ -14,6 +14,8 @@
 #include <filesystem>
 #include <regex>
 
+#include "ipc.hpp"
+
 namespace fs = std::filesystem;
 
 struct AppConfig {
@@ -209,6 +211,33 @@ int main(int argc, char* argv[]) {
         std::cout << "[MuonicJS] Loading welcome screen..." << std::endl;
     }
 
+    /* Puente IPC: el servidor arranca antes del fork para que el proceso
+     * Gecko herede MUONIC_IPC_SOCKET y pueda conectarse de inmediato. */
+    const pid_t mainPid = getpid();
+    IpcServer ipc("/tmp/muonic-ipc-" + std::to_string(mainPid) + ".sock");
+
+    ipc.setHandler("ping", [](const std::string&) {
+        return std::string("pong from Muonic C++ Main Process");
+    });
+
+    ipc.setHandler("sys:info", [mainPid](const std::string&) {
+        char host[256] = "unknown";
+        if (::gethostname(host, sizeof(host)) != 0) {
+            std::strncpy(host, "unknown", sizeof(host));
+        }
+        host[sizeof(host) - 1] = '\0';
+        return std::string("{\"os\":\"linux\",\"arch\":\"x86_64\",\"hostname\":\"") +
+               IpcServer::escape(host) + "\",\"mainPid\":" +
+               std::to_string(mainPid) + "}";
+    });
+
+    ipc.setHandler("app:version", [](const std::string&) {
+        return std::string("0.1.0");
+    });
+
+    ipc.start();
+    setenv("MUONIC_IPC_SOCKET", ipc.path().c_str(), 1);
+
     pid_t pid = fork();
     if (pid == 0) {
         setenv("LD_LIBRARY_PATH", geckoDir, 1);
@@ -224,6 +253,7 @@ int main(int argc, char* argv[]) {
     } else if (pid > 0) {
         int status;
         waitpid(pid, &status, 0);
+        ipc.stop();
         return WEXITSTATUS(status);
     } else {
         perror("fork");

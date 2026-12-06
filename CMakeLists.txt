@@ -11,6 +11,10 @@ if(NOT EXISTS "${GECKO_BIN_DIR}/firefox")
     message(FATAL_ERROR "Gecko runtime not found! Run ./scripts/fetch-gecko.sh first.")
 endif()
 
+find_package(Threads REQUIRED)
+
 add_executable(muonic
     src/main.cpp
 )
+
+target_link_libraries(muonic PRIVATE Threads::Threads)
