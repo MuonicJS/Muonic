@@ -1,7 +1,8 @@
 #pragma once
 
-// Servidor IPC mínimo sobre Unix Domain Socket, protocolo por línea en JSON.
-// Se usa desde el proceso principal de Muonic.js antes del fork() de Gecko.
+// Servidor IPC sobre Unix Domain Socket, protocolo por línea en JSON.
+// Atiende al renderer Gecko y, opcionalmente, a un worker Node.js al que
+// reenvía los canales que no están registrados en C++.
 
 #include <poll.h>
 #include <sys/socket.h>
@@ -15,6 +16,7 @@
 #include <cstddef>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -27,6 +29,18 @@ class IpcServer {
 public:
     using Handler = std::function<std::string(const std::string&)>;
 
+    struct WindowConfig {
+        std::string title = "Muonic.js";
+        std::string entry = "index.html";
+        std::string url;
+        std::string preload;
+        std::string icon;
+        int width = 1024;
+        int height = 768;
+        bool frame = true;
+        bool ready = false;
+    };
+
     explicit IpcServer(std::string path) : path_(std::move(path)) {}
 
     ~IpcServer() { stop(); }
@@ -34,21 +48,31 @@ public:
     IpcServer(const IpcServer&) = delete;
     IpcServer& operator=(const IpcServer&) = delete;
 
+    static constexpr size_t kMaxMessage = 16 * 1024 * 1024;
+
     const std::string& path() const { return path_; }
+    std::string workerPath() const { return path_ + ".node"; }
 
     void setHandler(const std::string& channel, Handler handler) {
         std::lock_guard<std::mutex> lock(handlersMutex_);
         handlers_[channel] = std::move(handler);
     }
 
+    /* Habilita el segundo socket al que se conecta el proceso Node.js. */
+    void enableWorker() { workerEnabled_ = true; }
+
     void start() {
         if (running_.exchange(true)) return;
         thread_ = std::thread([this]() { run(); });
+        if (workerEnabled_) {
+            workerThread_ = std::thread([this]() { runWorker(); });
+        }
     }
 
     void stop() {
         if (!running_.exchange(false)) return;
         if (thread_.joinable()) thread_.join();
+        if (workerThread_.joinable()) workerThread_.join();
         {
             std::lock_guard<std::mutex> lock(clientsMutex_);
             for (auto& client : clients_) {
@@ -56,11 +80,74 @@ public:
             }
             clients_.clear();
         }
-        if (serverFd_ >= 0) {
-            close(serverFd_);
-            serverFd_ = -1;
-        }
+        if (serverFd_ >= 0) { ::close(serverFd_); serverFd_ = -1; }
+        if (workerFd_ >= 0) { ::close(workerFd_); workerFd_ = -1; }
+        workerClientFd_ = -1;
         ::unlink(path_.c_str());
+        ::unlink(workerPath().c_str());
+    }
+
+    /* data puede ser un array JSON cuando el canal recibe varios parámetros,
+     * p.ej. fs:writeText -> ["ruta", "contenido"]. */
+    static std::vector<std::string> decodeStringArray(const std::string& s) {
+        std::vector<std::string> out;
+        size_t i = 0;
+        skipWhitespace(s, i);
+        if (i >= s.size() || s[i] != '[') return out;
+        ++i;
+        while (i < s.size()) {
+            skipWhitespace(s, i);
+            if (s[i] == ']') return out;
+            std::string value;
+            if (!parseString(s, i, value)) return {};
+            out.push_back(value);
+            skipWhitespace(s, i);
+            if (i < s.size() && s[i] == ',') { ++i; continue; }
+            if (i < s.size() && s[i] == ']') return out;
+            return {};
+        }
+        return {};
+    }
+
+    /* Objeto JSON plano -> mapa de strings (números y booleanos también se
+     * convierten a texto) para la configuración de BrowserWindow. */
+    static std::map<std::string, std::string> decodeObject(const std::string& s) {
+        std::map<std::string, std::string> out;
+        size_t i = 0;
+        skipWhitespace(s, i);
+        if (i >= s.size() || s[i] != '{') return out;
+        ++i;
+        while (i < s.size()) {
+            skipWhitespace(s, i);
+            if (s[i] == '}') break;
+            std::string key;
+            if (!parseString(s, i, key)) return out;
+            skipWhitespace(s, i);
+            if (i >= s.size() || s[i] != ':') return out;
+            ++i;
+            skipWhitespace(s, i);
+
+            if (i < s.size() && s[i] == '"') {
+                std::string value;
+                if (!parseString(s, i, value)) return out;
+                out[key] = value;
+            } else if (i < s.size() && (std::isdigit(static_cast<unsigned char>(s[i])) ||
+                                        s[i] == '-' || s[i] == '+')) {
+                long number = 0;
+                if (!parseNumber(s, i, number)) return out;
+                out[key] = std::to_string(number);
+            } else {
+                const size_t start = i;
+                while (i < s.size() && s[i] != ',' && s[i] != '}') ++i;
+                out[key] = s.substr(start, i - start);
+            }
+
+            skipWhitespace(s, i);
+            if (i < s.size() && s[i] == ',') { ++i; continue; }
+            if (i < s.size() && s[i] == '}') break;
+            return out;
+        }
+        return out;
     }
 
     static std::string escape(const std::string& value) {
@@ -89,30 +176,78 @@ public:
         return out;
     }
 
-private:
-    void run() {
-        serverFd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
-        if (serverFd_ < 0) {
-            running_ = false;
-            return;
-        }
+    bool hasWindowConfig() const {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return windowConfig_.ready;
+    }
 
-        ::unlink(path_.c_str());
+    WindowConfig windowConfig() const {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return windowConfig_;
+    }
+
+    void setWindowConfig(WindowConfig config) {
+        config.ready = true;
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        windowConfig_ = std::move(config);
+    }
+
+    void setExposedApi(std::string json) {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        exposedApi_ = std::move(json);
+    }
+
+    std::string exposedApi() const {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return exposedApi_;
+    }
+
+    void queueWindowAction(std::string action) {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        windowActions_.push_back(std::move(action));
+    }
+
+    std::string takeWindowAction() {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        if (windowActions_.empty()) return "";
+        const std::string action = windowActions_.front();
+        windowActions_.erase(windowActions_.begin());
+        return action;
+    }
+
+    bool quitRequested() const {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        return quitRequested_;
+    }
+
+    void requestQuit() {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        quitRequested_ = true;
+    }
+
+private:
+    static int listenOn(const std::string& path) {
+        ::unlink(path.c_str());
+        const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0) return -1;
 
         struct sockaddr_un addr {};
         addr.sun_family = AF_UNIX;
-        std::strncpy(addr.sun_path, path_.c_str(), sizeof(addr.sun_path) - 1);
-        const socklen_t addrLen =
-            static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) +
-                                  std::strlen(addr.sun_path) + 1);
+        std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
+        const socklen_t len = static_cast<socklen_t>(
+            offsetof(struct sockaddr_un, sun_path) + std::strlen(addr.sun_path) + 1);
 
-        if (::bind(serverFd_, reinterpret_cast<struct sockaddr*>(&addr), addrLen) < 0 ||
-            ::listen(serverFd_, 16) < 0) {
-            ::close(serverFd_);
-            serverFd_ = -1;
-            running_ = false;
-            return;
+        if (::bind(fd, reinterpret_cast<struct sockaddr*>(&addr), len) < 0 ||
+            ::listen(fd, 16) < 0) {
+            ::close(fd);
+            return -1;
         }
+        return fd;
+    }
+
+    void run() {
+        serverFd_ = listenOn(path_);
+        if (serverFd_ < 0) { running_ = false; return; }
 
         while (running_.load()) {
             struct pollfd pfd { serverFd_, POLLIN, 0 };
@@ -129,6 +264,26 @@ private:
         }
     }
 
+    void runWorker() {
+        workerFd_ = listenOn(workerPath());
+        if (workerFd_ < 0) return;
+
+        while (running_.load()) {
+            struct pollfd pfd { workerFd_, POLLIN, 0 };
+            const int rc = ::poll(&pfd, 1, 100);
+            if (rc <= 0) continue;
+            const int client = ::accept(workerFd_, nullptr, nullptr);
+            if (client >= 0) {
+                workerClientFd_ = client;
+                std::lock_guard<std::mutex> lock(clientsMutex_);
+                clients_.emplace_back([this, client]() {
+                    handleWorker(client);
+                    ::close(client);
+                });
+            }
+        }
+    }
+
     void handleClient(int fd) {
         std::string buffer;
         char chunk[4096];
@@ -136,19 +291,85 @@ private:
             struct pollfd pfd { fd, POLLIN, 0 };
             const int rc = ::poll(&pfd, 1, 100);
             if (rc == 0) continue;
-            if (rc < 0) break;
+            if (rc < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
 
             const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
-            if (n <= 0) break;
+            if (n == 0 || (n < 0 && errno != EINTR)) break;
+            if (n < 0) continue;
             buffer.append(chunk, static_cast<size_t>(n));
+
+            if (buffer.size() > kMaxMessage) {
+                sendAll(fd, makeResponse(0, false, "IPC message too large (max 16 MB)"));
+                ::shutdown(fd, SHUT_WR);
+                // Drenamos el resto del mensaje para que el cliente pueda leer
+                // el error antes de que se cierre la conexión.
+                char drain[4096];
+                while (running_.load() && ::recv(fd, drain, sizeof(drain), 0) > 0) {}
+                return;
+            }
 
             size_t newline;
             while ((newline = buffer.find('\n')) != std::string::npos) {
                 const std::string line = buffer.substr(0, newline);
                 buffer.erase(0, newline + 1);
-                if (!line.empty()) sendAll(fd, process(line));
+                if (!line.empty()) {
+                    const std::string response = process(fd, line);
+                    if (!response.empty()) sendAll(fd, response);
+                }
             }
         }
+    }
+
+    void handleWorker(int fd) {
+        std::string buffer;
+        char chunk[4096];
+        while (running_.load()) {
+            struct pollfd pfd { fd, POLLIN, 0 };
+            const int rc = ::poll(&pfd, 1, 100);
+            if (rc == 0) continue;
+            if (rc < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
+            if (n == 0 || (n < 0 && errno != EINTR)) break;
+            if (n < 0) continue;
+            buffer.append(chunk, static_cast<size_t>(n));
+
+            if (buffer.size() > kMaxMessage) { buffer.clear(); return; }
+
+            size_t newline;
+            while ((newline = buffer.find('\n')) != std::string::npos) {
+                const std::string line = buffer.substr(0, newline);
+                buffer.erase(0, newline + 1);
+                if (line.empty()) continue;
+
+                long id = 0;
+                std::string channel;
+                std::string data;
+                if (!parseRequest(line, id, channel, data)) continue;
+
+                std::lock_guard<std::mutex> lock(pendingMutex_);
+                const auto it = pendingWorker_.find(id);
+                if (it == pendingWorker_.end()) continue;
+                sendAll(it->second.clientFd,
+                        withId(line, it->second.originalId) + "\n");
+                pendingWorker_.erase(it);
+            }
+        }
+
+        // El worker se desconectó: fallamos sus peticiones pendientes.
+        workerClientFd_ = -1;
+        std::lock_guard<std::mutex> lock(pendingMutex_);
+        for (const auto& entry : pendingWorker_) {
+            sendAll(entry.second.clientFd,
+                    makeResponse(entry.second.originalId, false,
+                                 "Node worker desconectado"));
+        }
+        pendingWorker_.clear();
     }
 
     void sendAll(int fd, const std::string& payload) {
@@ -161,7 +382,8 @@ private:
         }
     }
 
-    std::string process(const std::string& line) {
+    /* Devuelve la respuesta, o cadena vacía si se reenvía al worker Node. */
+    std::string process(int clientFd, const std::string& line) {
         long id = 0;
         std::string channel;
         std::string data;
@@ -173,19 +395,46 @@ private:
         {
             std::lock_guard<std::mutex> lock(handlersMutex_);
             const auto it = handlers_.find(channel);
-            if (it == handlers_.end()) {
-                return makeResponse(id, false, "unknown channel: " + channel);
-            }
-            handler = it->second;
+            if (it != handlers_.end()) handler = it->second;
         }
 
-        try {
-            return makeResponse(id, true, handler(data));
-        } catch (const std::exception& e) {
-            return makeResponse(id, false, e.what());
-        } catch (...) {
-            return makeResponse(id, false, "unknown handler error");
+        if (handler) {
+            try {
+                return makeResponse(id, true, handler(data));
+            } catch (const std::exception& e) {
+                return makeResponse(id, false, e.what());
+            } catch (...) {
+                return makeResponse(id, false, "unknown handler error");
+            }
         }
+
+        const int worker = workerClientFd_.load();
+        if (worker >= 0) {
+            const long token = nextWorkerToken_++;
+            {
+                std::lock_guard<std::mutex> lock(pendingMutex_);
+                pendingWorker_[token] = { clientFd, id };
+            }
+            sendAll(worker, withId(line, token) + "\n");
+            return "";  // la respuesta la enviará handleWorker
+        }
+
+        return makeResponse(id, false, "unknown channel: " + channel);
+    }
+
+    /* Reemplaza el campo "id" de un mensaje JSON por otro valor. */
+    static std::string withId(const std::string& json, long id) {
+        const size_t key = json.find("\"id\":");
+        if (key == std::string::npos) return json;
+        size_t start = key + 5;
+        skipWhitespace(json, start);
+        if (start >= json.size()) return json;
+        size_t end = start;
+        if (json[end] == '-' || json[end] == '+') ++end;
+        while (end < json.size() &&
+               std::isdigit(static_cast<unsigned char>(json[end]))) ++end;
+        if (end == start) return json;
+        return json.substr(0, start) + std::to_string(id) + json.substr(end);
     }
 
     static std::string makeResponse(long id, bool ok, const std::string& value) {
@@ -212,10 +461,7 @@ private:
         while (i < s.size()) {
             const char c = s[i++];
             if (c == '"') return true;
-            if (c != '\\') {
-                out += c;
-                continue;
-            }
+            if (c != '\\') { out += c; continue; }
             if (i >= s.size()) return false;
             const char e = s[i++];
             switch (e) {
@@ -228,8 +474,6 @@ private:
                 case 'b': out += '\b'; break;
                 case 'f': out += '\f'; break;
                 case 'u': {
-                    // Los objetos que llegan como JSON ya vienen escapados desde
-                    // JS; conservamos el código tal cual para no perder datos.
                     if (i + 4 > s.size()) return false;
                     out += "\\u";
                     out.append(s, i, 4);
@@ -313,10 +557,7 @@ private:
             }
 
             skipWhitespace(s, i);
-            if (i < s.size() && s[i] == ',') {
-                ++i;
-                continue;
-            }
+            if (i < s.size() && s[i] == ',') { ++i; continue; }
             if (i < s.size() && s[i] == '}') return true;
             return false;
         }
@@ -325,10 +566,31 @@ private:
 
     std::string path_;
     std::atomic<bool> running_ { false };
+    bool workerEnabled_ = false;
     std::thread thread_;
+    std::thread workerThread_;
     int serverFd_ = -1;
+    int workerFd_ = -1;
+    std::atomic<int> workerClientFd_ { -1 };
+
     std::unordered_map<std::string, Handler> handlers_;
     std::mutex handlersMutex_;
     std::vector<std::thread> clients_;
     std::mutex clientsMutex_;
+
+    struct PendingWorker {
+        int clientFd;
+        long originalId;
+    };
+
+    // token interno -> cliente Gecko + id original de su petición
+    std::unordered_map<long, PendingWorker> pendingWorker_;
+    std::mutex pendingMutex_;
+    long nextWorkerToken_ = 1;
+
+    mutable std::mutex stateMutex_;
+    WindowConfig windowConfig_;
+    std::string exposedApi_;
+    std::vector<std::string> windowActions_;
+    bool quitRequested_ = false;
 };

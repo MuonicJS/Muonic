@@ -104,9 +104,10 @@
       return;
     }
 
+    const externalURL = getEnv("MUONIC_LOAD_URL", "");
     const appURL = getAppURL();
-    const url = appURL || getWelcomeURL();
-    log("Cargando " + (appURL ? "app: " : "welcome: ") + url);
+    const url = externalURL || appURL || getWelcomeURL();
+    log("Cargando " + (externalURL ? "URL: " : (appURL ? "app: " : "welcome: ")) + url);
     webview.setAttribute("src", url);
   }
 
@@ -197,43 +198,173 @@
     }
   }
 
+  /* Promesa en el ámbito privilegiado; el bridge y las APIs nativas la usan
+   * por igual. */
+  function sendIpcRequest(channel, data) {
+    return new Promise(function (resolve, reject) {
+      if (!ipcOutput) {
+        reject(new Error("IPC no conectado"));
+        return;
+      }
+
+      const id = nextRequestId++;
+      pendingRequests.set(id, { resolve, reject });
+
+      try {
+        const payloadData = (data === undefined || data === null)
+          ? ""
+          : (typeof data === "string" ? data : JSON.stringify(data));
+        const payload = JSON.stringify({ id, channel, data: payloadData }) + "\n";
+        ipcOutput.write(payload, payload.length);
+        ipcOutput.flush();
+      } catch (e) {
+        pendingRequests.delete(id);
+        reject(e);
+      }
+    });
+  }
+
   /* La promesa se crea en el ámbito de la página; los valores cruzan la
    * barrera Xray con Cu.cloneInto. */
   function invokeFromContent(scope) {
     return function (channel, data) {
       return new scope.Promise(function (resolve, reject) {
-        if (!ipcOutput) {
-          reject(new scope.Error("IPC no conectado"));
-          return;
-        }
-
-        const id = nextRequestId++;
-        pendingRequests.set(id, {
-          resolve: function (result) {
-            try {
-              resolve(Cu.cloneInto(result, scope));
-            } catch (e) {
-              reject(new scope.Error(String(e)));
-            }
-          },
-          reject: function (error) {
-            reject(new scope.Error(String(error)));
+        sendIpcRequest(channel, data).then(function (result) {
+          try {
+            resolve(Cu.cloneInto(result, scope));
+          } catch (e) {
+            reject(new scope.Error(String(e)));
           }
+        }, function (error) {
+          reject(new scope.Error(String(error)));
         });
-
-        try {
-          const payloadData = (data === undefined || data === null)
-            ? ""
-            : (typeof data === "string" ? data : JSON.stringify(data));
-          const payload = JSON.stringify({ id, channel, data: payloadData }) + "\n";
-          ipcOutput.write(payload, payload.length);
-          ipcOutput.flush();
-        } catch (e) {
-          pendingRequests.delete(id);
-          reject(new scope.Error(String(e)));
-        }
       });
     };
+  }
+
+  /* Igual que invoke, pero para canales con nombre fijo. mapper convierte los
+   * argumentos de la página en el campo `data` del protocolo. */
+  function exportNative(scope, target, name, channel, mapper) {
+    Cu.exportFunction(function () {
+      const args = Array.from(arguments);
+      const data = mapper ? mapper(args) : (args.length ? args[0] : "");
+      return new scope.Promise(function (resolve, reject) {
+        sendIpcRequest(channel, data).then(function (result) {
+          try {
+            resolve(Cu.cloneInto(result, scope));
+          } catch (e) {
+            reject(new scope.Error(String(e)));
+          }
+        }, function (error) {
+          reject(new scope.Error(String(error)));
+        });
+      });
+    }, target, { defineAs: name });
+  }
+
+  /* Modo contextIsolation: el objeto de la página se construye solo desde lo
+   * que el preload.js de Node expuso con contextBridge.exposeInMainWorld. */
+  function buildExposedValue(scope, descriptor) {
+    if (descriptor && typeof descriptor === "object" &&
+        !Array.isArray(descriptor) &&
+        typeof descriptor.__muonicFn === "number") {
+      const id = descriptor.__muonicFn;
+      return Cu.exportFunction(function () {
+        const args = Array.from(arguments);
+        return new scope.Promise(function (resolve, reject) {
+          sendIpcRequest("muonic:preloadCall",
+                         JSON.stringify([id, JSON.stringify(args)])).then(
+            function (result) {
+              try {
+                resolve(Cu.cloneInto(result, scope));
+              } catch (e) {
+                reject(new scope.Error(String(e)));
+              }
+            },
+            function (error) {
+              reject(new scope.Error(String(error)));
+            }
+          );
+        });
+      }, scope);
+    }
+
+    if (Array.isArray(descriptor)) {
+      const array = Cu.cloneInto([], scope);
+      descriptor.forEach(function (value, index) {
+        array[index] = buildExposedValue(scope, value);
+      });
+      return array;
+    }
+
+    if (descriptor && typeof descriptor === "object") {
+      const object = Cu.cloneInto({}, scope);
+      Object.keys(descriptor).forEach(function (key) {
+        Object.defineProperty(object, key, {
+          value: buildExposedValue(scope, descriptor[key]),
+          enumerable: true,
+          configurable: true,
+          writable: false
+        });
+      });
+      return object;
+    }
+
+    return descriptor;
+  }
+
+  let actionPollStarted = false;
+  function startActionPolling() {
+    if (actionPollStarted) return;
+    actionPollStarted = true;
+    setInterval(function () {
+      sendIpcRequest("muonic:takeWindowAction", "").then(function (raw) {
+        if (!raw) return;
+        let action;
+        try { action = JSON.parse(raw); } catch (e) { return; }
+        switch (action.action) {
+          case "setTitle":
+            document.documentElement.setAttribute("title", String(action.value));
+            try { window.title = String(action.value); } catch (e) { /* XUL */ }
+            break;
+          case "minimize": try { window.minimize(); } catch (e) { /* XUL */ } break;
+          case "maximize": try { window.maximize(); } catch (e) { /* XUL */ } break;
+          case "close": try { window.close(); } catch (e) { /* XUL */ } break;
+          default: break;
+        }
+      }).catch(function () {});
+    }, 200);
+  }
+
+  function injectPreloadBridge(scope) {
+    let attempts = 0;
+    function tryInject() {
+      sendIpcRequest("muonic:preloadState", "").then(function (state) {
+        if (!state && attempts++ < 150) {
+          setTimeout(tryInject, 50);
+          return;
+        }
+        if (state) {
+          try {
+            const exposed = JSON.parse(state);
+            Object.keys(exposed).forEach(function (key) {
+              Object.defineProperty(scope, key, {
+                value: buildExposedValue(scope, exposed[key]),
+                configurable: true,
+                writable: false
+              });
+            });
+            log("ContextBridge expuesto: " + Object.keys(exposed).join(","));
+          } catch (e) {
+            log("ContextBridge error: " + e);
+          }
+        }
+        startActionPolling();
+      }).catch(function () {
+        startActionPolling();
+      });
+    }
+    tryInject();
   }
 
   function injectBridge(webview) {
@@ -248,6 +379,11 @@
       if (scope.__muonicBridgeInjected) return;
       scope.__muonicBridgeInjected = true;
     } catch (e) {
+      return;
+    }
+
+    if (getEnv("MUONIC_PRELOAD", "")) {
+      injectPreloadBridge(scope);
       return;
     }
 
@@ -278,8 +414,33 @@
         writable: false
       });
 
+      const shellApi = Cu.cloneInto({}, scope);
+      exportNative(scope, shellApi, "openExternal", "shell:openExternal",
+                   args => String(args[0] || ""));
+
+      const dialogApi = Cu.cloneInto({}, scope);
+      exportNative(scope, dialogApi, "openFile", "dialog:openFile");
+      exportNative(scope, dialogApi, "saveFile", "dialog:saveFile");
+
+      const fsApi = Cu.cloneInto({}, scope);
+      exportNative(scope, fsApi, "readText", "fs:readText",
+                   args => String(args[0] || ""));
+      exportNative(scope, fsApi, "writeText", "fs:writeText",
+                   args => JSON.stringify([String(args[0] || ""),
+                                           String(args[1] || "")]));
+
+      for (const [name, ns] of [["shell", shellApi], ["dialog", dialogApi],
+                                ["fs", fsApi]]) {
+        Object.defineProperty(api, name, {
+          value: ns,
+          configurable: true,
+          writable: false
+        });
+      }
+
       scope.muonic = api;
 
+      if (getEnv("MUONIC_NODE_MODE", "")) startActionPolling();
       log("Puente inyectado en " + contentWindow.location.href);
     } catch (e) {
       log("IPC inject error: " + e);

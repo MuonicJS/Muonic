@@ -13,6 +13,9 @@
 #include <sstream>
 #include <filesystem>
 #include <regex>
+#include <stdexcept>
+#include <thread>
+#include <chrono>
 
 #include "ipc.hpp"
 
@@ -42,6 +45,28 @@ static AppConfig ParseMuonicJson(const fs::path& jsonPath) {
     if (std::regex_search(content, match, std::regex(R"raw("frame"\s*:\s*(true|false))raw"))) cfg.frame = (match[1].str() == "true");
     if (std::regex_search(content, match, std::regex(R"raw("icon"\s*:\s*"([^"]+)")raw"))) cfg.icon = match[1].str();
     return cfg;
+}
+
+/* main.js en la raíz o campo "main" de package.json. */
+static std::string FindNodeEntry(const fs::path& projectRoot) {
+    if (projectRoot.empty()) return "";
+    const fs::path direct = projectRoot / "main.js";
+    if (fs::exists(direct)) return fs::weakly_canonical(direct).string();
+
+    const fs::path packageJson = projectRoot / "package.json";
+    if (!fs::exists(packageJson)) return "";
+    std::ifstream file(packageJson);
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    const std::string content = buffer.str();
+    std::smatch match;
+    if (!std::regex_search(content, match,
+                           std::regex(R"raw("main"\s*:\s*"([^"]+)")raw"))) {
+        return "";
+    }
+    const fs::path candidate = projectRoot / match[1].str();
+    if (!fs::exists(candidate)) return "";
+    return fs::weakly_canonical(candidate).string();
 }
 
 /* El perfil se reutiliza para conservar localStorage, pero sus preferencias
@@ -92,9 +117,6 @@ static void PrepareProfile(const fs::path& profileDir, const fs::path& shellAppD
     }
 }
 
-/* Icono definido por la app (relativo a su directorio) o el incluido en el
- * shell. Siempre devolvemos una ruta absoluta: el archivo .desktop y Gecko
- * necesitan una ruta que no dependa del cwd. */
 static fs::path ResolveIcon(const std::string& icon,
                             const fs::path& appDir,
                             const fs::path& shellAppDir) {
@@ -106,8 +128,6 @@ static fs::path ResolveIcon(const std::string& icon,
                                 "muonic-window.png");
 }
 
-/* KDE Plasma / Wayland identifican la ventana por el archivo .desktop: sin
- * Icon= y StartupWMClass= la barra de tareas muestra el icono genérico. */
 static void WriteDesktopFile(const fs::path& iconPath, const std::string& executable) {
 #ifdef __linux__
     const char* home = getenv("HOME");
@@ -146,6 +166,7 @@ int main(int argc, char* argv[]) {
     AppConfig cfg;
     std::string appDir = "";
     std::string entryFile = "";
+    fs::path projectRoot;
 
     if (argc > 1) {
         fs::path projectPath(argv[1]);
@@ -154,35 +175,40 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         if (fs::is_directory(projectPath)) {
-            fs::path jsonPath = projectPath / "muonic.json";
+            projectRoot = fs::weakly_canonical(projectPath);
+            const fs::path jsonPath = projectRoot / "muonic.json";
             if (fs::exists(jsonPath)) cfg = ParseMuonicJson(jsonPath);
-
-            fs::path indexPath = projectPath / cfg.entry;
-            if (!fs::exists(indexPath)) {
-                std::cerr << "Error: Entry file '" << cfg.entry << "' not found." << std::endl;
-                return 1;
-            }
-            appDir = fs::weakly_canonical(projectPath).string();
+            appDir = projectRoot.string();
             entryFile = cfg.entry;
         } else {
-            fs::path canonicalFile = fs::weakly_canonical(projectPath);
-            appDir = canonicalFile.parent_path().string();
+            const fs::path canonicalFile = fs::weakly_canonical(projectPath);
+            projectRoot = canonicalFile.parent_path();
+            appDir = projectRoot.string();
             entryFile = canonicalFile.filename().string();
         }
     }
 
-    // 🔥 Pasamos las rutas separadas, NO la URL completa
+    const std::string nodeEntry = FindNodeEntry(projectRoot);
+    const bool nodeMode = !nodeEntry.empty();
+
+    /* En modo estático validamos la entrada aquí; en modo Node la decide
+     * BrowserWindow.loadFile() y llega por IPC. */
+    if (!nodeMode && !appDir.empty() &&
+        !fs::exists(fs::path(appDir) / cfg.entry)) {
+        std::cerr << "Error: Entry file '" << cfg.entry << "' not found." << std::endl;
+        return 1;
+    }
+
     setenv("MUONIC_APP_DIR", appDir.c_str(), 1);
     setenv("MUONIC_ENTRY_FILE", entryFile.c_str(), 1);
     setenv("MUONIC_WIN_TITLE", cfg.name.c_str(), 1);
-
-    std::string sWidth = std::to_string(cfg.width);
-    std::string sHeight = std::to_string(cfg.height);
-    setenv("MUONIC_WIN_WIDTH", sWidth.c_str(), 1);
-    setenv("MUONIC_WIN_HEIGHT", sHeight.c_str(), 1);
+    setenv("MUONIC_WIN_WIDTH", std::to_string(cfg.width).c_str(), 1);
+    setenv("MUONIC_WIN_HEIGHT", std::to_string(cfg.height).c_str(), 1);
     setenv("MUONIC_WIN_FRAME", cfg.frame ? "true" : "false", 1);
+    unsetenv("MUONIC_PRELOAD");
+    unsetenv("MUONIC_LOAD_URL");
 
-    std::string fullBinPath = std::string(exePath) + "/muonic";
+    const std::string fullBinPath = std::string(exePath) + "/muonic";
     setenv("MUONIC_BIN_PATH", fullBinPath.c_str(), 1);
 
     char geckoDir[PATH_MAX], geckoBin[PATH_MAX], appIni[PATH_MAX];
@@ -196,25 +222,9 @@ int main(int argc, char* argv[]) {
         snprintf(appIni, sizeof(appIni), "./app/application.ini");
     }
 
-    const char* profile = "/tmp/muonic-profile";
-    const fs::path shellAppDir = fs::path(appIni).parent_path();
-    const fs::path iconPath = ResolveIcon(cfg.icon, appDir, shellAppDir);
-    setenv("MUONIC_WIN_ICON", iconPath.string().c_str(), 1);
-    WriteDesktopFile(iconPath, fullBinPath);
-    PrepareProfile(profile, shellAppDir, !cfg.frame);
-
-    std::cout << "[MuonicJS] Main Process started." << std::endl;
-    std::cout << "[MuonicJS] Icon: " << iconPath.string() << std::endl;
-    if (!appDir.empty()) {
-        std::cout << "[MuonicJS] Loading: " << appDir << "/" << entryFile << std::endl;
-    } else {
-        std::cout << "[MuonicJS] Loading welcome screen..." << std::endl;
-    }
-
-    /* Puente IPC: el servidor arranca antes del fork para que el proceso
-     * Gecko herede MUONIC_IPC_SOCKET y pueda conectarse de inmediato. */
     const pid_t mainPid = getpid();
     IpcServer ipc("/tmp/muonic-ipc-" + std::to_string(mainPid) + ".sock");
+    if (nodeMode) ipc.enableWorker();
 
     ipc.setHandler("ping", [](const std::string&) {
         return std::string("pong from Muonic C++ Main Process");
@@ -235,11 +245,204 @@ int main(int argc, char* argv[]) {
         return std::string("0.1.0");
     });
 
+    ipc.setHandler("muonic:window", [&ipc](const std::string& data) {
+        const auto fields = IpcServer::decodeObject(data);
+        IpcServer::WindowConfig config;
+        auto get = [&fields](const std::string& key, const std::string& fallback) {
+            const auto it = fields.find(key);
+            return it == fields.end() ? fallback : it->second;
+        };
+        config.title = get("title", "Muonic.js");
+        config.entry = get("entry", "index.html");
+        config.url = get("url", "");
+        config.preload = get("preload", "");
+        config.icon = get("icon", "");
+        config.width = std::atoi(get("width", "1024").c_str());
+        config.height = std::atoi(get("height", "768").c_str());
+        config.frame = get("frame", "true") != "false";
+        if (config.width < 100) config.width = 100;
+        if (config.height < 100) config.height = 100;
+        ipc.setWindowConfig(config);
+        return std::string("ok");
+    });
+
+    ipc.setHandler("muonic:expose", [&ipc](const std::string& data) {
+        ipc.setExposedApi(data);
+        return std::string("ok");
+    });
+
+    ipc.setHandler("muonic:preloadState", [&ipc](const std::string&) {
+        return ipc.exposedApi();
+    });
+
+    ipc.setHandler("muonic:windowAction", [&ipc](const std::string& data) {
+        ipc.queueWindowAction(data);
+        return std::string("ok");
+    });
+
+    ipc.setHandler("muonic:takeWindowAction", [&ipc](const std::string&) {
+        return ipc.takeWindowAction();
+    });
+
+    ipc.setHandler("muonic:quit", [&ipc](const std::string&) {
+        ipc.requestQuit();
+        return std::string("ok");
+    });
+
+    auto runZenity = [](const char* command) {
+        FILE* pipe = popen(command, "r");
+        if (!pipe) throw std::runtime_error("No se pudo iniciar zenity");
+        char buffer[4096];
+        std::string result;
+        while (std::fgets(buffer, sizeof(buffer), pipe)) result += buffer;
+        const int status = pclose(pipe);
+        while (!result.empty() &&
+               (result.back() == '\n' || result.back() == '\r')) {
+            result.pop_back();
+        }
+        if (result.empty() && status != 0) return std::string("");
+        return result;
+    };
+
+    ipc.setHandler("shell:openExternal", [](const std::string& url) {
+        if (url.empty()) throw std::runtime_error("URL vacía");
+        const pid_t child = fork();
+        if (child == 0) {
+            execlp("xdg-open", "xdg-open", url.c_str(), (char*)NULL);
+            _exit(127);
+        }
+        if (child < 0) throw std::runtime_error("fork() falló");
+        int status = 0;
+        waitpid(child, &status, 0);
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            throw std::runtime_error("xdg-open devolvió un error");
+        }
+        return std::string("opened: ") + url;
+    });
+
+    ipc.setHandler("dialog:openFile", [runZenity](const std::string&) {
+        return runZenity("zenity --file-selection 2>/dev/null");
+    });
+
+    ipc.setHandler("dialog:saveFile", [runZenity](const std::string&) {
+        return runZenity("zenity --file-selection --save 2>/dev/null");
+    });
+
+    ipc.setHandler("fs:readText", [](const std::string& path) {
+        if (path.empty()) throw std::runtime_error("Ruta vacía");
+        std::ifstream file(path, std::ios::binary);
+        if (!file.is_open()) throw std::runtime_error("No se pudo leer: " + path);
+        std::stringstream contents;
+        contents << file.rdbuf();
+        return contents.str();
+    });
+
+    ipc.setHandler("fs:writeText", [](const std::string& data) {
+        const auto args = IpcServer::decodeStringArray(data);
+        if (args.size() != 2) {
+            throw std::runtime_error("fs:writeText espera [path, content]");
+        }
+        std::ofstream file(args[0], std::ios::binary | std::ios::trunc);
+        if (!file.is_open()) {
+            throw std::runtime_error("No se pudo escribir: " + args[0]);
+        }
+        file << args[1];
+        if (!file) throw std::runtime_error("Error al escribir: " + args[0]);
+        return std::string("ok");
+    });
+
     ipc.start();
     setenv("MUONIC_IPC_SOCKET", ipc.path().c_str(), 1);
+    if (nodeMode) {
+        setenv("MUONIC_IPC_WORKER_SOCKET", ipc.workerPath().c_str(), 1);
+        setenv("MUONIC_NODE_MODE", "1", 1);
+    } else {
+        unsetenv("MUONIC_NODE_MODE");
+    }
 
-    pid_t pid = fork();
-    if (pid == 0) {
+    std::cout << "[MuonicJS] Main Process started." << std::endl;
+    std::cout << "[MuonicJS] Mode: " << (nodeMode ? "Node.js" : "static") << std::endl;
+
+    pid_t nodePid = -1;
+    if (nodeMode) {
+        const fs::path packagesDir = fs::weakly_canonical(
+            fs::path(exePath) / ".." / "packages");
+        std::string nodePath = packagesDir.string();
+        if (const char* existing = getenv("NODE_PATH")) {
+            nodePath += ":" + std::string(existing);
+        }
+        nodePid = fork();
+        if (nodePid == 0) {
+            setenv("NODE_PATH", nodePath.c_str(), 1);
+            execlp("node", "node", nodeEntry.c_str(), (char*)NULL);
+            perror("execlp(node)");
+            _exit(127);
+        } else if (nodePid < 0) {
+            perror("fork(node)");
+            ipc.stop();
+            return 1;
+        }
+
+        // Esperamos a que main.js envíe la configuración de BrowserWindow.
+        for (int i = 0; i < 400 && !ipc.hasWindowConfig() && !ipc.quitRequested(); ++i) {
+            int nodeStatus = 0;
+            if (waitpid(nodePid, &nodeStatus, WNOHANG) == nodePid) {
+                std::cerr << "[MuonicJS] Node terminó antes de crear la ventana ("
+                          << nodeStatus << ")." << std::endl;
+                nodePid = -1;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+
+        if (!ipc.hasWindowConfig()) {
+            if (nodePid > 0) {
+                kill(nodePid, SIGTERM);
+                waitpid(nodePid, nullptr, 0);
+            }
+            ipc.stop();
+            std::cerr << "[MuonicJS] BrowserWindow no envió configuración." << std::endl;
+            return 1;
+        }
+
+        const IpcServer::WindowConfig window = ipc.windowConfig();
+        cfg.name = window.title;
+        cfg.width = window.width;
+        cfg.height = window.height;
+        cfg.frame = window.frame;
+        cfg.icon = window.icon;
+        entryFile = window.entry;
+
+        setenv("MUONIC_WIN_TITLE", cfg.name.c_str(), 1);
+        setenv("MUONIC_WIN_WIDTH", std::to_string(cfg.width).c_str(), 1);
+        setenv("MUONIC_WIN_HEIGHT", std::to_string(cfg.height).c_str(), 1);
+        setenv("MUONIC_WIN_FRAME", cfg.frame ? "true" : "false", 1);
+        if (!window.preload.empty()) {
+            setenv("MUONIC_PRELOAD", window.preload.c_str(), 1);
+        }
+        if (!window.url.empty()) {
+            setenv("MUONIC_LOAD_URL", window.url.c_str(), 1);
+        }
+        std::cout << "[MuonicJS] Window: " << cfg.name << " "
+                  << cfg.width << "x" << cfg.height << std::endl;
+    }
+
+    const char* profile = "/tmp/muonic-profile";
+    const fs::path shellAppDir = fs::path(appIni).parent_path();
+    const fs::path iconPath = ResolveIcon(cfg.icon, appDir, shellAppDir);
+    setenv("MUONIC_WIN_ICON", iconPath.string().c_str(), 1);
+    WriteDesktopFile(iconPath, fullBinPath);
+    PrepareProfile(profile, shellAppDir, !cfg.frame);
+
+    std::cout << "[MuonicJS] Icon: " << iconPath.string() << std::endl;
+    if (!appDir.empty()) {
+        std::cout << "[MuonicJS] Loading: " << appDir << "/" << entryFile << std::endl;
+    } else {
+        std::cout << "[MuonicJS] Loading welcome screen..." << std::endl;
+    }
+
+    pid_t geckoPid = fork();
+    if (geckoPid == 0) {
         setenv("LD_LIBRARY_PATH", geckoDir, 1);
         if (getenv("MUONIC_DEBUG")) {
             execl(geckoBin, geckoBin, "-app", appIni, "-profile", profile,
@@ -249,14 +452,21 @@ int main(int argc, char* argv[]) {
                   "-no-remote", (char*)NULL);
         }
         perror("execl");
-        return 1;
-    } else if (pid > 0) {
-        int status;
-        waitpid(pid, &status, 0);
+        _exit(127);
+    } else if (geckoPid < 0) {
+        perror("fork(gecko)");
+        if (nodePid > 0) { kill(nodePid, SIGTERM); waitpid(nodePid, nullptr, 0); }
         ipc.stop();
-        return WEXITSTATUS(status);
-    } else {
-        perror("fork");
         return 1;
     }
+
+    int geckoStatus = 0;
+    waitpid(geckoPid, &geckoStatus, 0);
+
+    if (nodePid > 0) {
+        kill(nodePid, SIGTERM);
+        waitpid(nodePid, nullptr, 0);
+    }
+    ipc.stop();
+    return WIFEXITED(geckoStatus) ? WEXITSTATUS(geckoStatus) : 1;
 }
