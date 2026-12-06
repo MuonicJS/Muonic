@@ -5,6 +5,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
+#include <signal.h>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -35,6 +37,54 @@ static AppConfig ParseMuonicJson(const fs::path& jsonPath) {
     if (std::regex_search(content, match, std::regex(R"raw("height"\s*:\s*(\d+))raw"))) cfg.height = std::stoi(match[1].str());
     if (std::regex_search(content, match, std::regex(R"raw("frame"\s*:\s*(true|false))raw"))) cfg.frame = (match[1].str() == "true");
     return cfg;
+}
+
+/* El perfil se reutiliza para conservar localStorage, pero sus preferencias
+ * se reescriben en cada arranque: un perfil cacheado podía mantener valores
+ * de una ejecución anterior y romper la ventana. También se descarta el lock
+ * de una instancia que ya no existe (típico tras un cierre forzado). */
+static void PrepareProfile(const fs::path& profileDir, const fs::path& shellAppDir,
+                           bool frameless) {
+    std::error_code ec;
+    fs::create_directories(profileDir, ec);
+
+    const fs::path lockPath = profileDir / "lock";
+    if (fs::is_symlink(lockPath, ec)) {
+        const std::string target = fs::read_symlink(lockPath, ec).string();
+        const size_t sep = target.rfind(":+");
+        bool stale = true;
+        if (sep != std::string::npos) {
+            const pid_t owner = static_cast<pid_t>(strtol(target.c_str() + sep + 2, nullptr, 10));
+            if (owner > 0 && kill(owner, 0) == 0) stale = false;
+        }
+        if (stale) fs::remove(lockPath, ec);
+    }
+
+    const fs::path prefsPath = shellAppDir / "defaults" / "preferences" / "prefs.js";
+    std::ifstream defaults(prefsPath);
+    std::ofstream userJs(profileDir / "user.js", std::ios::trunc);
+    if (!userJs.is_open()) return;
+
+    userJs << "// Generado por Muonic.js; no editar a mano.\n";
+    if (!defaults.is_open()) return;
+
+    static const std::regex prefRe(R"raw(^\s*pref\(\s*"([^"]+)"\s*,\s*(.*?)\s*\);\s*$)raw");
+    std::string line;
+    std::smatch match;
+    while (std::getline(defaults, line)) {
+        if (std::regex_match(line, match, prefRe)) {
+            if (frameless && match[1].str() == "toolkit.defaultChromeURI") continue;
+            userJs << "user_pref(\"" << match[1].str() << "\", " << match[2].str() << ");\n";
+        }
+    }
+
+    /* La ventana inicial se crea antes de que corra cualquier script: para
+     * quitar los bordes hay que abrir la ventana real desde bootstrap.xhtml
+     * con titlebar=no en lugar de hacerlo directamente. */
+    if (frameless) {
+        userJs << "user_pref(\"toolkit.defaultChromeURI\", "
+                  "\"chrome://muonic/content/bootstrap.xhtml\");\n";
+    }
 }
 
 int main(int argc, char* argv[]) {
@@ -77,11 +127,12 @@ int main(int argc, char* argv[]) {
     setenv("MUONIC_APP_DIR", appDir.c_str(), 1);
     setenv("MUONIC_ENTRY_FILE", entryFile.c_str(), 1);
     setenv("MUONIC_WIN_TITLE", cfg.name.c_str(), 1);
-    
+
     std::string sWidth = std::to_string(cfg.width);
     std::string sHeight = std::to_string(cfg.height);
     setenv("MUONIC_WIN_WIDTH", sWidth.c_str(), 1);
     setenv("MUONIC_WIN_HEIGHT", sHeight.c_str(), 1);
+    setenv("MUONIC_WIN_FRAME", cfg.frame ? "true" : "false", 1);
 
     std::string fullBinPath = std::string(exePath) + "/muonic";
     setenv("MUONIC_BIN_PATH", fullBinPath.c_str(), 1);
@@ -97,7 +148,8 @@ int main(int argc, char* argv[]) {
         snprintf(appIni, sizeof(appIni), "./app/application.ini");
     }
 
-    mkdir("/tmp/muonic-profile", 0700);
+    const char* profile = "/tmp/muonic-profile";
+    PrepareProfile(profile, fs::path(appIni).parent_path(), !cfg.frame);
 
     std::cout << "[MuonicJS] Main Process started." << std::endl;
     if (!appDir.empty()) {
@@ -109,7 +161,13 @@ int main(int argc, char* argv[]) {
     pid_t pid = fork();
     if (pid == 0) {
         setenv("LD_LIBRARY_PATH", geckoDir, 1);
-        execl(geckoBin, geckoBin, "-app", appIni, "-profile", "/tmp/muonic-profile", "-no-remote", "-jsconsole", (char*)NULL);
+        if (getenv("MUONIC_DEBUG")) {
+            execl(geckoBin, geckoBin, "-app", appIni, "-profile", profile,
+                  "-no-remote", "-jsconsole", (char*)NULL);
+        } else {
+            execl(geckoBin, geckoBin, "-app", appIni, "-profile", profile,
+                  "-no-remote", (char*)NULL);
+        }
         perror("execl");
         return 1;
     } else if (pid > 0) {
