@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <signal.h>
+#include <pwd.h>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -21,6 +22,7 @@ struct AppConfig {
     int height = 768;
     bool frame = true;
     std::string entry = "index.html";
+    std::string icon = "";
 };
 
 static AppConfig ParseMuonicJson(const fs::path& jsonPath) {
@@ -36,6 +38,7 @@ static AppConfig ParseMuonicJson(const fs::path& jsonPath) {
     if (std::regex_search(content, match, std::regex(R"raw("width"\s*:\s*(\d+))raw"))) cfg.width = std::stoi(match[1].str());
     if (std::regex_search(content, match, std::regex(R"raw("height"\s*:\s*(\d+))raw"))) cfg.height = std::stoi(match[1].str());
     if (std::regex_search(content, match, std::regex(R"raw("frame"\s*:\s*(true|false))raw"))) cfg.frame = (match[1].str() == "true");
+    if (std::regex_search(content, match, std::regex(R"raw("icon"\s*:\s*"([^"]+)")raw"))) cfg.icon = match[1].str();
     return cfg;
 }
 
@@ -85,6 +88,49 @@ static void PrepareProfile(const fs::path& profileDir, const fs::path& shellAppD
         userJs << "user_pref(\"toolkit.defaultChromeURI\", "
                   "\"chrome://muonic/content/bootstrap.xhtml\");\n";
     }
+}
+
+/* Icono definido por la app (relativo a su directorio) o el incluido en el
+ * shell. Siempre devolvemos una ruta absoluta: el archivo .desktop y Gecko
+ * necesitan una ruta que no dependa del cwd. */
+static fs::path ResolveIcon(const std::string& icon,
+                            const fs::path& appDir,
+                            const fs::path& shellAppDir) {
+    if (!icon.empty() && !appDir.empty()) {
+        const fs::path candidate = fs::path(appDir) / icon;
+        if (fs::exists(candidate)) return fs::weakly_canonical(candidate);
+    }
+    return fs::weakly_canonical(shellAppDir / "chrome" / "icons" / "default" /
+                                "muonic-window.png");
+}
+
+/* KDE Plasma / Wayland identifican la ventana por el archivo .desktop: sin
+ * Icon= y StartupWMClass= la barra de tareas muestra el icono genérico. */
+static void WriteDesktopFile(const fs::path& iconPath, const std::string& executable) {
+#ifdef __linux__
+    const char* home = getenv("HOME");
+    if (!home || !*home) {
+        if (const passwd* pw = getpwuid(getuid())) home = pw->pw_dir;
+    }
+    if (!home || !*home) return;
+
+    std::error_code ec;
+    const fs::path appsDir = fs::path(home) / ".local" / "share" / "applications";
+    fs::create_directories(appsDir, ec);
+    if (ec) return;
+
+    std::ofstream desktop(appsDir / "muonicjs.desktop", std::ios::trunc);
+    if (!desktop.is_open()) return;
+
+    desktop << "[Desktop Entry]\n"
+            << "Type=Application\n"
+            << "Name=Muonic.js\n"
+            << "Exec=" << executable << " %u\n"
+            << "Icon=" << iconPath.string() << "\n"
+            << "NoDisplay=true\n"
+            << "StartupWMClass=muonicjs\n"
+            << "Terminal=false\n";
+#endif
 }
 
 int main(int argc, char* argv[]) {
@@ -149,9 +195,14 @@ int main(int argc, char* argv[]) {
     }
 
     const char* profile = "/tmp/muonic-profile";
-    PrepareProfile(profile, fs::path(appIni).parent_path(), !cfg.frame);
+    const fs::path shellAppDir = fs::path(appIni).parent_path();
+    const fs::path iconPath = ResolveIcon(cfg.icon, appDir, shellAppDir);
+    setenv("MUONIC_WIN_ICON", iconPath.string().c_str(), 1);
+    WriteDesktopFile(iconPath, fullBinPath);
+    PrepareProfile(profile, shellAppDir, !cfg.frame);
 
     std::cout << "[MuonicJS] Main Process started." << std::endl;
+    std::cout << "[MuonicJS] Icon: " << iconPath.string() << std::endl;
     if (!appDir.empty()) {
         std::cout << "[MuonicJS] Loading: " << appDir << "/" << entryFile << std::endl;
     } else {
