@@ -26,7 +26,8 @@ window.addEventListener("DOMContentLoaded", function () {
     const binPath = env.get("MUONIC_BIN_PATH");
     const container = document.getElementById("container");
 
-    const frame = document.createElementNS("http://w3.org", "iframe");
+    // 🔥 CORRECCIÓN: El namespace de HTML es w3.org/1999/xhtml, no w3.org
+    const frame = document.createElementNS("http://www.w3.org/1999/xhtml", "iframe");
     frame.id = "webview";
     frame.style.cssText = "border: none; width: 100%; height: 100%; flex: 1;";
 
@@ -56,6 +57,6 @@ window.addEventListener("DOMContentLoaded", function () {
 
     container.appendChild(frame);
   } catch (e) {
-    dump("[MuonicJS Error] " + e + "\n");
+    console.error("[MuonicJS Error] " + e);
   }
 });
