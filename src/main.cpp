@@ -109,7 +109,7 @@ int main(int argc, char* argv[]) {
     pid_t pid = fork();
     if (pid == 0) {
         setenv("LD_LIBRARY_PATH", geckoDir, 1);
-        execl(geckoBin, geckoBin, "-app", appIni, "-profile", "/tmp/muonic-profile", "-no-remote", (char*)NULL);
+        execl(geckoBin, geckoBin, "-app", appIni, "-profile", "/tmp/muonic-profile", "-no-remote", "-jsconsole", (char*)NULL);
         perror("execl");
         return 1;
     } else if (pid > 0) {
