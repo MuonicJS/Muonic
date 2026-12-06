@@ -6,9 +6,12 @@
         width="1024"
         height="768"
         style="margin: 0; padding: 0; background: #1c1815;"
-        xmlns="http://mozilla.org"
-        xmlns:html="http://w3.org">
+        xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml">
 
-  <html:div id="container" style="width: 100%; height: 100%; flex: 1; display: flex;" />
-  <html:script src="chrome://muonic/content/shell.js"></html:script>
+  <!-- Usamos un contenedor XUL (vbox) que se expande con flex -->
+  <vbox id="container" flex="1" style="margin: 0; padding: 0;" />
+  
+  <!-- Cargamos shell.js con permisos de XUL -->
+  <script type="application/javascript" src="chrome://muonic/content/shell.js" />
 </window>
