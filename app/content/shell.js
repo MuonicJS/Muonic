@@ -20,22 +20,38 @@ window.addEventListener("DOMContentLoaded", function () {
       document.documentElement.setAttribute("hidechrome", "true");
     }
 
-    // 2. Cargar URL de entrada o pantalla de bienvenida
-    let url = env.get("MUONIC_ENTRY_URL");
+    // 2. Preparar el iframe
+    const appDir = env.get("MUONIC_APP_DIR");
+    const entryFile = env.get("MUONIC_ENTRY_FILE") || "index.html";
     const binPath = env.get("MUONIC_BIN_PATH");
     const container = document.getElementById("container");
+
     const frame = document.createElementNS("http://w3.org", "iframe");
     frame.id = "webview";
     frame.style.cssText = "border: none; width: 100%; height: 100%; flex: 1;";
 
-    if (!url || url === "chrome://muonic/content/welcome.html") {
+    if (!appDir) {
+      // Sin proyecto: mostrar pantalla de bienvenida
       let finalUrl = "chrome://muonic/content/welcome.html";
       if (binPath) {
         finalUrl += "?bin=" + encodeURIComponent(binPath);
       }
       frame.src = finalUrl;
     } else {
-      frame.src = url;
+      // Montar la carpeta del proyecto del usuario como resource://muonic-app/
+      const ioService = Components.classes["@mozilla.org/network/io-service;1"]
+                                  .getService(Components.interfaces.nsIIOService);
+      const resHandler = ioService.getProtocolHandler("resource")
+                                  .QueryInterface(Components.interfaces.nsIResProtocolHandler);
+
+      const dirFile = Components.classes["@mozilla.org/file/local;1"]
+                                .createInstance(Components.interfaces.nsIFile);
+      dirFile.initWithPath(appDir);
+
+      const dirURI = ioService.newFileURI(dirFile);
+      resHandler.setSubstitution("muonic-app", dirURI);
+
+      frame.src = "resource://muonic-app/" + entryFile;
     }
 
     container.appendChild(frame);
