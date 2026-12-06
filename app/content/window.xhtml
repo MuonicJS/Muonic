@@ -16,35 +16,33 @@
         const env = Components.classes["@mozilla.org/process/environment;1"]
                               .getService(Components.interfaces.nsIEnvironment);
         
-        const title = env.get("MUONIC_WIN_TITLE");
-        if (title) document.documentElement.setAttribute("title", title);
-
         let url = "chrome://muonic/content/welcome.html";
         const appDir = env.get("MUONIC_APP_DIR");
         const entryFile = env.get("MUONIC_ENTRY_FILE") || "index.html";
 
         if (appDir) {
-          // Mapear la carpeta local a un protocolo seguro para que Gecko no bloquee el iframe
+          // Envolver la carpeta local en un protocolo seguro
           const ioService = Components.classes["@mozilla.org/network/io-service;1"]
                                       .getService(Components.interfaces.nsIIOService);
           const resHandler = ioService.getProtocolHandler("resource")
                                       .QueryInterface(Components.interfaces.nsIResProtocolHandler);
           const dirFile = Components.classes["@mozilla.org/file/local;1"]
                                     .createInstance(Components.interfaces.nsIFile);
-          dirFile.initWithPath(appDir);
           
+          dirFile.initWithPath(appDir);
           const dirURI = ioService.newFileURI(dirFile);
           resHandler.setSubstitution("muonic-app", dirURI);
           
           url = "resource://muonic-app/" + entryFile;
-        } else {
-          const binPath = env.get("MUONIC_BIN_PATH");
-          if (binPath) url += "?bin=" + encodeURIComponent(binPath);
         }
-
+        
         document.getElementById("webview").setAttribute("src", url);
       } catch (e) {
-        dump("[MuonicJS Error] " + e + "\n");
+        // Si falla, mostrarlo en la pantalla
+        const errDiv = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+        errDiv.style.cssText = "color: red; padding: 20px; font-family: monospace; font-size: 16px; white-space: pre-wrap;";
+        errDiv.textContent = "Error en MuonicJS:\n" + e + "\n\nRuta intentada: " + appDir;
+        document.getElementById("webview").parentNode.appendChild(errDiv);
       }
     });
   ]]>
