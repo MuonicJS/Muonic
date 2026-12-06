@@ -9,9 +9,49 @@
         xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
         xmlns:html="http://www.w3.org/1999/xhtml">
 
-  <!-- Usamos un contenedor XUL (vbox) que se expande con flex -->
-  <vbox id="container" flex="1" style="margin: 0; padding: 0;" />
-  
-  <!-- Cargamos shell.js con permisos de XUL -->
-  <script type="application/javascript" src="chrome://muonic/content/shell.js" />
+  <script type="application/javascript">
+  <![CDATA[
+    window.addEventListener("load", function() {
+      try {
+        const env = Components.classes["@mozilla.org/process/environment;1"]
+                              .getService(Components.interfaces.nsIEnvironment);
+        
+        const title = env.get("MUONIC_WIN_TITLE");
+        if (title) document.documentElement.setAttribute("title", title);
+
+        let url = "chrome://muonic/content/welcome.html";
+        const appDir = env.get("MUONIC_APP_DIR");
+        const entryFile = env.get("MUONIC_ENTRY_FILE") || "index.html";
+
+        if (appDir) {
+          // Mapear la carpeta local a un protocolo seguro para que Gecko no bloquee el iframe
+          const ioService = Components.classes["@mozilla.org/network/io-service;1"]
+                                      .getService(Components.interfaces.nsIIOService);
+          const resHandler = ioService.getProtocolHandler("resource")
+                                      .QueryInterface(Components.interfaces.nsIResProtocolHandler);
+          const dirFile = Components.classes["@mozilla.org/file/local;1"]
+                                    .createInstance(Components.interfaces.nsIFile);
+          dirFile.initWithPath(appDir);
+          
+          const dirURI = ioService.newFileURI(dirFile);
+          resHandler.setSubstitution("muonic-app", dirURI);
+          
+          url = "resource://muonic-app/" + entryFile;
+        } else {
+          const binPath = env.get("MUONIC_BIN_PATH");
+          if (binPath) url += "?bin=" + encodeURIComponent(binPath);
+        }
+
+        document.getElementById("webview").setAttribute("src", url);
+      } catch (e) {
+        dump("[MuonicJS Error] " + e + "\n");
+      }
+    });
+  ]]>
+  </script>
+
+  <html:iframe id="webview"
+               type="content"
+               src="about:blank"
+               style="border: none; width: 100%; height: 100%; flex: 1;" />
 </window>
