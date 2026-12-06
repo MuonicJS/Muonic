@@ -20,7 +20,7 @@ window.addEventListener("DOMContentLoaded", function () {
       document.documentElement.setAttribute("hidechrome", "true");
     }
 
-    // 2. Crear el iframe dinámicamente con el contexto exacto
+    // 2. Cargar URL de entrada o pantalla de bienvenida
     let url = env.get("MUONIC_ENTRY_URL");
     const binPath = env.get("MUONIC_BIN_PATH");
     const container = document.getElementById("container");
@@ -35,7 +35,6 @@ window.addEventListener("DOMContentLoaded", function () {
       }
       frame.src = finalUrl;
     } else {
-      frame.setAttribute("type", "content");
       frame.src = url;
     }
 
